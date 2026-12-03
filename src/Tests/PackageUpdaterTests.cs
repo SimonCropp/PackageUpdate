@@ -159,6 +159,36 @@ public class PackageUpdaterTests
             });
     }
 
+    [Test]
+    public async Task AlwaysSkipForks_SkipsTargetedFork()
+    {
+        using var directory = new TempDirectory();
+        var git = Path.Combine(directory, ".git");
+        Directory.CreateDirectory(git);
+        await File.WriteAllTextAsync(
+            Path.Combine(git, "config"),
+            """
+            [remote "origin"]
+                url = https://github.com/myuser/repo.git
+            [remote "upstream"]
+                url = https://github.com/original/repo.git
+            """);
+        await File.WriteAllTextAsync(Path.Combine(directory, "Sample.slnx"), "<Solution />");
+        // No Directory.Packages.props, so a solution that was not skipped would be a NotCentralPackages problem
+        var config = Path.Combine(directory, ".config");
+        Directory.CreateDirectory(config);
+        await File.WriteAllTextAsync(
+            Path.Combine(config, "dotnet-tools.json"),
+            "not json");
+
+        var targeted = await PackageUpdater.Run(directory, null, false, null, null);
+        await Assert.That(targeted.Problems.Count).IsEqualTo(2);
+
+        var result = await PackageUpdater.Run(directory, null, false, null, null, alwaysSkipForks: true);
+        await Assert.That(result.Changes).IsEmpty();
+        await Assert.That(result.Problems).IsEmpty();
+    }
+
     static string Relative(string directory, string file) =>
         Path.GetRelativePath(directory, file).Replace('\\', '/');
 

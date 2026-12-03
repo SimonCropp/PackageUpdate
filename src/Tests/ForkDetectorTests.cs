@@ -78,6 +78,42 @@ public class ForkDetectorTests
     }
 
     [Test]
+    public async Task Fork_ExplicitlyTargeted_AlwaysSkip_ShouldSkip()
+    {
+        using var temp = new TempDirectory();
+        var repoDir = Path.Combine(temp, "forked-repo");
+        CreateGitConfig(
+            repoDir,
+            """
+            [remote "origin"]
+                url = https://github.com/myuser/repo.git
+            [remote "upstream"]
+                url = https://github.com/original/repo.git
+            """);
+
+        var solutionPath = Path.Combine(repoDir, "test.sln");
+
+        await Assert.That(ForkDetector.ShouldSkip(repoDir, solutionPath, alwaysSkip: true)).IsTrue();
+    }
+
+    [Test]
+    public async Task NotFork_AlwaysSkip_ShouldNotSkip()
+    {
+        using var temp = new TempDirectory();
+        var repoDir = Path.Combine(temp, "repo");
+        CreateGitConfig(
+            repoDir,
+            """
+            [remote "origin"]
+                url = https://github.com/myuser/repo.git
+            """);
+
+        var solutionPath = Path.Combine(repoDir, "test.sln");
+
+        await Assert.That(ForkDetector.ShouldSkip(repoDir, solutionPath, alwaysSkip: true)).IsFalse();
+    }
+
+    [Test]
     public async Task Fork_TargetInsideRepo_ShouldNotSkip()
     {
         using var temp = new TempDirectory();

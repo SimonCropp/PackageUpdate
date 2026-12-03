@@ -15,7 +15,24 @@ public static class PackageUpdater
     /// What was changed, and what was skipped or failed. A solution or tool manifest that throws is
     /// in <see cref="UpdateResult.Problems"/> rather than thrown, and the rest are still worked on.
     /// </returns>
-    public static async Task<UpdateResult> Run(string directory, string? package, bool build, IProgress<UpdateProgress>? progress, ILogger? logger)
+    public static Task<UpdateResult> Run(string directory, string? package, bool build, IProgress<UpdateProgress>? progress, ILogger? logger) =>
+        Run(directory, package, build, progress, logger, false);
+
+    /// <summary>
+    /// Updates the packages of every solution under the directory, then the tools of every
+    /// dotnet-tools.json under it, reporting each file and each package as it starts on it.
+    /// </summary>
+    /// <param name="logger">Told what is updated, skipped, or fails. Nothing is logged when null.</param>
+    /// <param name="alwaysSkipForks">
+    /// When true, a fork is skipped even when the directory is in it. Pass it when updating several
+    /// directories together, so a fork among them is not updated as though it was targeted on its own.
+    /// When false, a fork is skipped only when found by scanning a directory above it.
+    /// </param>
+    /// <returns>
+    /// What was changed, and what was skipped or failed. A solution or tool manifest that throws is
+    /// in <see cref="UpdateResult.Problems"/> rather than thrown, and the rest are still worked on.
+    /// </returns>
+    public static async Task<UpdateResult> Run(string directory, string? package, bool build, IProgress<UpdateProgress>? progress, ILogger? logger, bool alwaysSkipForks)
     {
         logger ??= NullLogger.Instance;
         logger.LogInformation("TargetDirectory: {TargetDirectory}", directory);
@@ -39,11 +56,11 @@ public static class PackageUpdater
         var result = new UpdateResult();
 
         // Found up front, so progress can say how many there are.
-        var solutions = WithoutForksOrWorktrees(directory, FileSystem.FindSolutions(directory), logger);
+        var solutions = WithoutForksOrWorktrees(directory, FileSystem.FindSolutions(directory), alwaysSkipForks, logger);
 
         // Tool manifests are scanned independently of solutions, since `.config/dotnet-tools.json`
         // usually sits at the repository root while the solution sits in a sub directory
-        var manifests = WithoutForksOrWorktrees(directory, FileSystem.FindToolManifests(directory), logger);
+        var manifests = WithoutForksOrWorktrees(directory, FileSystem.FindToolManifests(directory), alwaysSkipForks, logger);
 
         var fileCount = solutions.Count + manifests.Count;
         var fileNumber = 0;
@@ -70,12 +87,12 @@ public static class PackageUpdater
         return result;
     }
 
-    static List<string> WithoutForksOrWorktrees(string directory, IEnumerable<string> files, ILogger logger)
+    static List<string> WithoutForksOrWorktrees(string directory, IEnumerable<string> files, bool alwaysSkipForks, ILogger logger)
     {
         var kept = new List<string>();
         foreach (var file in files)
         {
-            if (ForkDetector.ShouldSkip(directory, file))
+            if (ForkDetector.ShouldSkip(directory, file, alwaysSkipForks))
             {
                 logger.LogInformation("  Skipping fork: {File}", file);
                 continue;
