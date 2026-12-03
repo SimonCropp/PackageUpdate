@@ -4,6 +4,9 @@
     /// Updates the versions in a Directory.Packages.props, migrating deprecated packages, then the
     /// VersionOverrides in the csproj files under it.
     /// </summary>
+    /// <param name="cache">Version lookups are cached for its life, so calls that share it look each package up once.</param>
+    /// <param name="directoryPackagesPropsPath">The Directory.Packages.props to update. The csproj files under its directory have their VersionOverrides updated.</param>
+    /// <param name="packageName">Only this package is updated, matched case-insensitively. Every package when null.</param>
     /// <param name="packageStarted">Told each package, its position from 1, and how many there are, as checking it starts.</param>
     /// <param name="logger">Told what is updated, skipped, or fails. Nothing is logged when null.</param>
     /// <returns>What was changed, and what was skipped.</returns>

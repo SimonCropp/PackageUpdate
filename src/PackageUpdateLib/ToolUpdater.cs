@@ -3,6 +3,9 @@ public static class ToolUpdater
     /// <summary>
     /// Updates the tool versions in a dotnet-tools.json.
     /// </summary>
+    /// <param name="cache">Version lookups are cached for its life, so calls that share it look each tool up once.</param>
+    /// <param name="manifestPath">The dotnet-tools.json to update.</param>
+    /// <param name="packageName">Only this tool is updated, matched case-insensitively. Every tool when null.</param>
     /// <param name="packageStarted">Told each tool, its position from 1, and how many there are, as checking it starts.</param>
     /// <param name="logger">Told what is updated, skipped, or fails. Nothing is logged when null.</param>
     /// <returns>What was changed, and what was skipped.</returns>

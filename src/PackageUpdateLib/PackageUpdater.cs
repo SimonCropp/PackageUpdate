@@ -10,6 +10,10 @@ public static class PackageUpdater
     /// Updates the packages of every solution under the directory, then the tools of every
     /// dotnet-tools.json under it, reporting each file and each package as it starts on it.
     /// </summary>
+    /// <param name="directory">Searched recursively for solutions and dotnet-tools.json files.</param>
+    /// <param name="package">Only this package or tool is updated, matched case-insensitively. Every one when null.</param>
+    /// <param name="build">Builds each solution after its packages are updated.</param>
+    /// <param name="progress">Told each file, and each package or tool in it, as work on it starts. Nothing is reported when null.</param>
     /// <param name="logger">Told what is updated, skipped, or fails. Nothing is logged when null.</param>
     /// <returns>
     /// What was changed, and what was skipped or failed. A solution or tool manifest that throws is
@@ -22,6 +26,10 @@ public static class PackageUpdater
     /// Updates the packages of every solution under the directory, then the tools of every
     /// dotnet-tools.json under it, reporting each file and each package as it starts on it.
     /// </summary>
+    /// <param name="directory">Searched recursively for solutions and dotnet-tools.json files.</param>
+    /// <param name="package">Only this package or tool is updated, matched case-insensitively. Every one when null.</param>
+    /// <param name="build">Builds each solution after its packages are updated.</param>
+    /// <param name="progress">Told each file, and each package or tool in it, as work on it starts. Nothing is reported when null.</param>
     /// <param name="logger">Told what is updated, skipped, or fails. Nothing is logged when null.</param>
     /// <param name="alwaysSkipForks">
     /// When true, a fork is skipped even when the directory is in it. Pass it when updating several
