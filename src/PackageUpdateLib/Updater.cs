@@ -38,8 +38,8 @@
         var editor = XmlEditor.Load(directoryPackagesPropsPath);
         var xml = editor.Document;
 
-        // Read current package versions
-        var packageVersions = xml.Descendants("PackageVersion")
+        // Read current package versions, filtered to a specific package if requested
+        var allVersions = xml.Descendants("PackageVersion")
             .Select(element => new
             {
                 Element = element,
@@ -49,17 +49,24 @@
             })
             .Where(_ => _.Package != null &&
                         _.CurrentVersion != null &&
-                        !_.Pinned)
+                        IsSelected(_.Package, packageName))
             .ToList();
 
-        // Filter to specific package if requested
+        var packageVersions = allVersions
+            .Where(_ => !_.Pinned)
+            .ToList();
+
+        // Never updated, only checked for vulnerabilities
+        var pinnedVersions = allVersions
+            .Where(_ => _.Pinned)
+            .Select(_ => (Package: _.Package!, CurrentVersion: NuGetVersion.TryParse(_.CurrentVersion, out var version) ? version : null))
+            .Where(_ => _.CurrentVersion != null)
+            .Select(_ => (_.Package, CurrentVersion: _.CurrentVersion!))
+            .ToList();
+
         if (!string.IsNullOrEmpty(packageName))
         {
-            packageVersions = packageVersions
-                .Where(_ => string.Equals(_.Package, packageName, StringComparison.OrdinalIgnoreCase))
-                .ToList();
-
-            if (packageVersions.Count == 0)
+            if (allVersions.Count == 0)
             {
                 logger.LogWarning("Package {Package} not found in {FilePath}", packageName, directoryPackagesPropsPath);
                 result.Add(
@@ -79,6 +86,9 @@
         await using var prefetch = Prefetch.Start(
             packageVersions,
             _ => PrefetchPackage(_.Package!, _.CurrentVersion!, sources, cache, logger));
+        await using var pinnedPrefetch = Prefetch.Start(
+            pinnedVersions,
+            _ => GetPinnedMetadata(_.Package, _.CurrentVersion, sources, audit, cache, logger));
 
         // Added to the result once the file is saved
         var changes = new List<PackageChange>();
@@ -179,6 +189,15 @@
             finalVersions.Add((package.Package!, latestMetadata));
         }
 
+        foreach (var (package, currentVersion) in pinnedVersions)
+        {
+            var metadata = await GetPinnedMetadata(package, currentVersion, sources, audit, cache, logger);
+            if (metadata != null)
+            {
+                finalVersions.Add((package, metadata));
+            }
+        }
+
         await editor.Save(directoryPackagesPropsPath);
         foreach (var change in changes)
         {
@@ -198,6 +217,26 @@
 
         // Update VersionOverride entries in csproj files (e.g. test projects tracking a pre-release)
         await UpdateVersionOverrides(directory, packageName, sources, audit, cache, logger, result);
+    }
+
+    // The metadata of a pinned version, for the vulnerability check alone, so not looked up when
+    // NuGetAudit is false. A pinned package mapped to no source is skipped without a warning, since it
+    // is not being updated
+    static Task<IPackageSearchMetadata?> GetPinnedMetadata(
+        string package,
+        NuGetVersion version,
+        ConfiguredSources sources,
+        AuditSettings audit,
+        SourceCacheContext cache,
+        ILogger logger)
+    {
+        if (!audit.Enabled ||
+            sources.IsUnmapped(package))
+        {
+            return Task.FromResult<IPackageSearchMetadata?>(null);
+        }
+
+        return GetPackageMetadata(package, version, sources.For(package), cache, logger);
     }
 
     // Warns of each advisory of the version a package is left at that NuGetAudit would warn of: none
@@ -580,7 +619,9 @@
         // have only one or two
         await using var prefetch = Prefetch.Start(
             OverridesToPrefetch(directory, packageName, sources),
-            _ => PrefetchOverride(_.Package, _.Version, sources, audit, cache, logger));
+            _ => _.Pinned ?
+                (Task)GetPinnedMetadata(_.Package, _.Version, sources, audit, cache, logger) :
+                PrefetchOverride(_.Package, _.Version, sources, audit, cache, logger));
 
         foreach (var csprojPath in EnumerateCsprojFiles(directory))
         {
@@ -602,6 +643,18 @@
 
                 if (!NuGetVersion.TryParse(packageOverride.CurrentOverride, out var currentVersion))
                 {
+                    continue;
+                }
+
+                // A pinned override is never updated, only checked for vulnerabilities
+                if (packageOverride.Pinned)
+                {
+                    var pinnedMetadata = await GetPinnedMetadata(packageOverride.Package, currentVersion, sources, audit, cache, logger);
+                    if (pinnedMetadata != null)
+                    {
+                        finalVersions.Add((packageOverride.Package, pinnedMetadata));
+                    }
+
                     continue;
                 }
 
@@ -680,19 +733,18 @@
         }
     }
 
-    // The PackageReferences with a VersionOverride that is not pinned
-    static List<(XElement Element, string Package, string CurrentOverride)> ReadOverrides(XDocument document)
+    // The PackageReferences with a VersionOverride. Pinned ones are only checked for vulnerabilities
+    static List<(XElement Element, string Package, string CurrentOverride, bool Pinned)> ReadOverrides(XDocument document)
     {
-        var overrides = new List<(XElement Element, string Package, string CurrentOverride)>();
+        var overrides = new List<(XElement Element, string Package, string CurrentOverride, bool Pinned)>();
         foreach (var element in document.Descendants("PackageReference"))
         {
             var package = element.Attribute("Include")?.Value;
             var currentOverride = element.Attribute("VersionOverride")?.Value;
             if (package != null &&
-                currentOverride != null &&
-                !IsPinned(element))
+                currentOverride != null)
             {
-                overrides.Add((element, package, currentOverride));
+                overrides.Add((element, package, currentOverride, IsPinned(element)));
             }
         }
 
@@ -701,11 +753,11 @@
 
     // The VersionOverrides the loop in UpdateVersionOverrides looks up, read ahead of it. A csproj
     // that cannot be read is left out, for the loop to fail on in order
-    static IEnumerable<(string Package, NuGetVersion Version)> OverridesToPrefetch(string directory, string? packageName, ConfiguredSources sources)
+    static IEnumerable<(string Package, NuGetVersion Version, bool Pinned)> OverridesToPrefetch(string directory, string? packageName, ConfiguredSources sources)
     {
         foreach (var csprojPath in EnumerateCsprojFiles(directory))
         {
-            List<(XElement Element, string Package, string CurrentOverride)> overrides;
+            List<(XElement Element, string Package, string CurrentOverride, bool Pinned)> overrides;
             try
             {
                 overrides = ReadOverrides(XmlEditor.Load(csprojPath).Document);
@@ -715,13 +767,13 @@
                 continue;
             }
 
-            foreach (var (_, package, currentOverride) in overrides)
+            foreach (var (_, package, currentOverride, pinned) in overrides)
             {
                 if (IsSelected(package, packageName) &&
                     NuGetVersion.TryParse(currentOverride, out var version) &&
                     !sources.IsUnmapped(package))
                 {
-                    yield return (package, version);
+                    yield return (package, version, pinned);
                 }
             }
         }

@@ -114,7 +114,7 @@ packageupdate --build
 - **Vulnerability warnings** (`Updater.ReportVulnerabilities`): after a Directory.Packages.props or csproj is saved, the version each central package, migration alternative and VersionOverride is left at is checked against `IPackageSearchMetadata.Vulnerabilities`. Each advisory `AuditSettings.Reports` allows is logged as a warning and added as a `Vulnerable` problem with its `AdvisoryUrl`
   - The metadata is what the loop already has (the latest version's, or the current version's for the deprecation check), so central packages make no extra requests. A VersionOverride not updated looks up its current version's metadata, also prefetched, but only when `NuGetAudit` is not false
   - Data comes from registration metadata, which nuget.org includes and local feeds do not. `auditSources` and `IVulnerabilityInfoResource` are not used
-  - Pinned packages and tools are not checked
+  - Pinned central packages and pinned VersionOverrides are checked at their pinned version (`Updater.GetPinnedMetadata`, prefetched, and not looked up when NuGetAudit is false or the package is unmapped, which is not warned of). They are never updated. Tools are not checked
 - **AuditSettings.cs**: Reads the NuGetAudit settings from every `*.props`, `*.targets` and project file under the Directory.Packages.props directory (via `FileSystem.FindMSBuildFiles`), plus `Directory.Build.props`/`.targets` above it. The quietest setting anywhere applies to the whole solution, since a central version is shared by every project
   - `NuGetAudit` (a property directly in a `PropertyGroup`) set to false, case-insensitively, in any file turns warnings off (`Enabled`)
   - `NuGetAuditLevel`: the highest of low/moderate/high/critical wins (`MinimumSeverity`, numbered as NuGet numbers severities, 0 to 3). Other values are ignored. An advisory of unknown severity (-1) is still reported
@@ -180,7 +180,7 @@ The tool only works with CPM. Each solution must have a `Directory.Packages.prop
 
 ### Package Pinning
 
-Packages with `Pinned="true"` attribute are never updated, even when explicitly targeted via `--package` flag.
+Packages with `Pinned="true"` attribute are never updated, even when explicitly targeted via `--package` flag. They are still checked for vulnerabilities, so `--package` with a pinned package finds it rather than reporting `PackageNotFound`.
 
 ### Dotnet Tools
 
