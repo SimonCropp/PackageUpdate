@@ -111,11 +111,15 @@ packageupdate --build
   - Only considers stable versions when current version is stable
   - Only considers pre-release versions when current version is pre-release
 
-- **Vulnerability warnings** (`Updater.ReportVulnerabilities`): after a Directory.Packages.props or csproj is saved, the version each central package, migration alternative and VersionOverride is left at is checked against `IPackageSearchMetadata.Vulnerabilities`. Each advisory not suppressed is logged as a warning and added as a `Vulnerable` problem with its `AdvisoryUrl`
-  - The metadata is what the loop already has (the latest version's, or the current version's for the deprecation check), so central packages make no extra requests. A VersionOverride not updated looks up its current version's metadata, also prefetched
+- **Vulnerability warnings** (`Updater.ReportVulnerabilities`): after a Directory.Packages.props or csproj is saved, the version each central package, migration alternative and VersionOverride is left at is checked against `IPackageSearchMetadata.Vulnerabilities`. Each advisory `AuditSettings.Reports` allows is logged as a warning and added as a `Vulnerable` problem with its `AdvisoryUrl`
+  - The metadata is what the loop already has (the latest version's, or the current version's for the deprecation check), so central packages make no extra requests. A VersionOverride not updated looks up its current version's metadata, also prefetched, but only when `NuGetAudit` is not false
   - Data comes from registration metadata, which nuget.org includes and local feeds do not. `auditSources` and `IVulnerabilityInfoResource` are not used
   - Pinned packages and tools are not checked
-- **AuditSuppressions.cs**: Reads `NuGetAuditSuppress` Include urls (`;` separated, matched case-insensitively) from every `*.props`, `*.targets` and project file under the Directory.Packages.props directory (via `FileSystem.FindMSBuildFiles`), plus `Directory.Build.props`/`.targets` above it. One suppression anywhere applies to the whole solution. Conditions are not evaluated, and an Include with `$(` or `@(` is skipped. Unreadable files suppress nothing
+- **AuditSettings.cs**: Reads the NuGetAudit settings from every `*.props`, `*.targets` and project file under the Directory.Packages.props directory (via `FileSystem.FindMSBuildFiles`), plus `Directory.Build.props`/`.targets` above it. The quietest setting anywhere applies to the whole solution, since a central version is shared by every project
+  - `NuGetAudit` (a property directly in a `PropertyGroup`) set to false, case-insensitively, in any file turns warnings off (`Enabled`)
+  - `NuGetAuditLevel`: the highest of low/moderate/high/critical wins (`MinimumSeverity`, numbered as NuGet numbers severities, 0 to 3). Other values are ignored. An advisory of unknown severity (-1) is still reported
+  - `NuGetAuditSuppress` Include urls (`;` separated, matched case-insensitively)
+  - Conditions are not evaluated, and a value with `$(` or `@(` is skipped. Unreadable files change nothing
 
 - **ToolUpdater.cs**: Updates tool versions in a `dotnet-tools.json` manifest
   - Reuses `Updater.GetLatestVersion`, so tools follow the same stable/pre-release rules as packages
@@ -295,7 +299,7 @@ src/
 │   ├── LookupCache.cs      # Version lookups, cached per SourceCacheContext and set of sources
 │   ├── SharedLookup.cs     # Shares a lookup in progress between callers, without keeping failures
 │   ├── Prefetch.cs         # Starts lookups concurrently ahead of a loop that applies them in order
-│   ├── AuditSuppressions.cs    # NuGetAuditSuppress urls, left out of vulnerability warnings
+│   ├── AuditSettings.cs    # NuGetAudit, NuGetAuditLevel and NuGetAuditSuppress, for vulnerability warnings
 │   ├── ToolUpdater.cs      # dotnet-tools.json update logic
 │   ├── ToolManifest.cs     # dotnet-tools.json parsing and formatting preserving writes
 │   ├── FileSystem.cs       # Solution and tool manifest discovery

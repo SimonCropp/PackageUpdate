@@ -72,7 +72,7 @@
         }
 
         var sources = PackageSourceReader.ReadConfigured(directory);
-        var suppressions = AuditSuppressions.Read(directory);
+        var audit = AuditSettings.Read(directory);
 
         // Look the packages up ahead of the loop below, which goes through them in order, so their
         // requests overlap rather than each waiting on the last
@@ -187,7 +187,7 @@
 
         foreach (var (finalPackage, metadata) in finalVersions)
         {
-            ReportVulnerabilities(finalPackage, metadata, suppressions, directoryPackagesPropsPath, logger, result);
+            ReportVulnerabilities(finalPackage, metadata, audit, directoryPackagesPropsPath, logger, result);
         }
 
         // Update PackageReference entries in csproj files for migrated packages
@@ -197,20 +197,22 @@
         }
 
         // Update VersionOverride entries in csproj files (e.g. test projects tracking a pre-release)
-        await UpdateVersionOverrides(directory, packageName, sources, suppressions, cache, logger, result);
+        await UpdateVersionOverrides(directory, packageName, sources, audit, cache, logger, result);
     }
 
-    // Warns of each advisory of the version a package is left at that no NuGetAuditSuppress item
-    // suppresses. Vulnerabilities come from the registration metadata, which nuget.org includes
+    // Warns of each advisory of the version a package is left at that NuGetAudit would warn of: none
+    // when NuGetAudit is false, and none below NuGetAuditLevel or suppressed by NuGetAuditSuppress.
+    // Vulnerabilities come from the registration metadata, which nuget.org includes
     internal static void ReportVulnerabilities(
         string package,
         IPackageSearchMetadata metadata,
-        HashSet<string> suppressions,
+        AuditSettings audit,
         string file,
         ILogger logger,
         UpdateResult result)
     {
-        if (metadata.Vulnerabilities == null)
+        if (!audit.Enabled ||
+            metadata.Vulnerabilities == null)
         {
             return;
         }
@@ -220,7 +222,7 @@
         {
             var advisoryUrl = vulnerability.AdvisoryUrl;
             if (advisoryUrl == null ||
-                suppressions.Contains(advisoryUrl.OriginalString))
+                !audit.Reports(vulnerability.Severity, advisoryUrl))
             {
                 continue;
             }
@@ -569,7 +571,7 @@
         string directory,
         string? packageName,
         ConfiguredSources sources,
-        HashSet<string> suppressions,
+        AuditSettings audit,
         SourceCacheContext cache,
         ILogger logger,
         UpdateResult result)
@@ -578,7 +580,7 @@
         // have only one or two
         await using var prefetch = Prefetch.Start(
             OverridesToPrefetch(directory, packageName, sources),
-            _ => PrefetchOverride(_.Package, _.Version, sources, cache, logger));
+            _ => PrefetchOverride(_.Package, _.Version, sources, audit, cache, logger));
 
         foreach (var csprojPath in EnumerateCsprojFiles(directory))
         {
@@ -620,15 +622,19 @@
                 if (latestMetadata == null ||
                     latestMetadata.Identity.Version <= currentVersion)
                 {
-                    var currentMetadata = await GetPackageMetadata(
-                        packageOverride.Package,
-                        currentVersion,
-                        sources.For(packageOverride.Package),
-                        cache,
-                        logger);
-                    if (currentMetadata != null)
+                    // Only looked up for the vulnerability check, so not when NuGetAudit is false
+                    if (audit.Enabled)
                     {
-                        finalVersions.Add((packageOverride.Package, currentMetadata));
+                        var currentMetadata = await GetPackageMetadata(
+                            packageOverride.Package,
+                            currentVersion,
+                            sources.For(packageOverride.Package),
+                            cache,
+                            logger);
+                        if (currentMetadata != null)
+                        {
+                            finalVersions.Add((packageOverride.Package, currentMetadata));
+                        }
                     }
 
                     continue;
@@ -655,19 +661,20 @@
 
             foreach (var (package, metadata) in finalVersions)
             {
-                ReportVulnerabilities(package, metadata, suppressions, csprojPath, logger, result);
+                ReportVulnerabilities(package, metadata, audit, csprojPath, logger, result);
             }
         }
     }
 
     // The lookups the loop in UpdateVersionOverrides makes for an override: its latest version, and the
     // metadata of its current version when it is not updated, for the vulnerability check
-    static async Task PrefetchOverride(string package, NuGetVersion currentVersion, ConfiguredSources sources, SourceCacheContext cache, ILogger logger)
+    static async Task PrefetchOverride(string package, NuGetVersion currentVersion, ConfiguredSources sources, AuditSettings audit, SourceCacheContext cache, ILogger logger)
     {
         var packageSources = sources.For(package);
         var latestMetadata = await GetLatestVersion(package, currentVersion, packageSources, cache, logger);
-        if (latestMetadata == null ||
-            latestMetadata.Identity.Version <= currentVersion)
+        if (audit.Enabled &&
+            (latestMetadata == null ||
+             latestMetadata.Identity.Version <= currentVersion))
         {
             await GetPackageMetadata(package, currentVersion, packageSources, cache, logger);
         }
