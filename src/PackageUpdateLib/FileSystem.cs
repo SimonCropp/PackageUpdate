@@ -82,6 +82,11 @@
     public static IEnumerable<string> FindToolManifests(string directory) =>
         EnumerateFiles(directory, "dotnet-tools.json");
 
+    // Walks the tree once for all the patterns, rather than once per pattern
+    public static IEnumerable<string> FindMSBuildFiles(string directory, string[] patterns) =>
+        EnumerateFiles(directory, "*")
+            .Where(_ => patterns.Any(pattern => FileSystemName.MatchesSimpleExpression(pattern, Path.GetFileName(_))));
+
     static List<string> EnumerateFiles(string directory, string pattern)
     {
         var allFiles = new List<string>();

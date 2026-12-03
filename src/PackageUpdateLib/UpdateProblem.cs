@@ -13,6 +13,9 @@ public record UpdateProblem(
     /// <summary>The package or tool concerned, when there is one.</summary>
     public string? Package { get; init; }
 
+    /// <summary>The advisory, for a <see cref="UpdateProblemKind.Vulnerable"/>. Otherwise null.</summary>
+    public Uri? AdvisoryUrl { get; init; }
+
     /// <summary>What was thrown, for a <see cref="UpdateProblemKind.Failed"/>. Otherwise null.</summary>
     public Exception? Exception { get; init; }
 
@@ -60,5 +63,12 @@ public enum UpdateProblemKind
     /// A package or tool that the nuget.config's packageSourceMapping maps to none of the sources, so it
     /// was not updated. Restore cannot find it either.
     /// </summary>
-    NoMappedSource
+    NoMappedSource,
+
+    /// <summary>
+    /// A package left at a version with a known vulnerability, after any update: one problem per
+    /// advisory, with its url in <see cref="UpdateProblem.AdvisoryUrl"/>. An advisory suppressed by a
+    /// <c>NuGetAuditSuppress</c> item is left out, as NuGetAudit leaves it out.
+    /// </summary>
+    Vulnerable
 }

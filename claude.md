@@ -111,6 +111,12 @@ packageupdate --build
   - Only considers stable versions when current version is stable
   - Only considers pre-release versions when current version is pre-release
 
+- **Vulnerability warnings** (`Updater.ReportVulnerabilities`): after a Directory.Packages.props or csproj is saved, the version each central package, migration alternative and VersionOverride is left at is checked against `IPackageSearchMetadata.Vulnerabilities`. Each advisory not suppressed is logged as a warning and added as a `Vulnerable` problem with its `AdvisoryUrl`
+  - The metadata is what the loop already has (the latest version's, or the current version's for the deprecation check), so central packages make no extra requests. A VersionOverride not updated looks up its current version's metadata, also prefetched
+  - Data comes from registration metadata, which nuget.org includes and local feeds do not. `auditSources` and `IVulnerabilityInfoResource` are not used
+  - Pinned packages and tools are not checked
+- **AuditSuppressions.cs**: Reads `NuGetAuditSuppress` Include urls (`;` separated, matched case-insensitively) from every `*.props`, `*.targets` and project file under the Directory.Packages.props directory (via `FileSystem.FindMSBuildFiles`), plus `Directory.Build.props`/`.targets` above it. One suppression anywhere applies to the whole solution. Conditions are not evaluated, and an Include with `$(` or `@(` is skipped. Unreadable files suppress nothing
+
 - **ToolUpdater.cs**: Updates tool versions in a `dotnet-tools.json` manifest
   - Reuses `Updater.GetLatestVersion`, so tools follow the same stable/pre-release rules as packages
   - Respects `"pinned": true` on a tool entry, and the `--package` filter
@@ -289,6 +295,7 @@ src/
 │   ├── LookupCache.cs      # Version lookups, cached per SourceCacheContext and set of sources
 │   ├── SharedLookup.cs     # Shares a lookup in progress between callers, without keeping failures
 │   ├── Prefetch.cs         # Starts lookups concurrently ahead of a loop that applies them in order
+│   ├── AuditSuppressions.cs    # NuGetAuditSuppress urls, left out of vulnerability warnings
 │   ├── ToolUpdater.cs      # dotnet-tools.json update logic
 │   ├── ToolManifest.cs     # dotnet-tools.json parsing and formatting preserving writes
 │   ├── FileSystem.cs       # Solution and tool manifest discovery
