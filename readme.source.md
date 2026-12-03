@@ -130,6 +130,8 @@ packageupdate C:\Code\MyForkedRepo
 
 This ensures forks are only updated intentionally, preventing unexpected changes to repositories you don't own.
 
+A caller of PackageUpdateLib that updates several directories together can pass `alwaysSkipForks: true` to `PackageUpdater.Run`. A fork is then skipped even when the directory is in it, since being one of several directories is not targeting it on its own.
+
 
 ## Worktree Skipping
 

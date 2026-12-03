@@ -126,7 +126,7 @@ packageupdate --build
 
 - **PackageSourceReader.cs**: Reads NuGet sources, `minPublishAgeExceptions` and `packageSourceMapping` from the NuGet.config hierarchy using NuGet settings infrastructure
 
-- **ForkDetector.cs**: Detects forked git repos by checking for an "upstream" remote in `.git/config`. Skips forks found via recursive scanning; allows forks when explicitly targeted
+- **ForkDetector.cs**: Detects forked git repos by checking for an "upstream" remote in `.git/config`. Skips forks found via recursive scanning; allows forks when explicitly targeted, unless `PackageUpdater.Run` is passed `alwaysSkipForks` (for a caller such as Lode updating several directories together, where none is targeted on its own)
 
 - **WorktreeDetector.cs**: Detects linked git worktrees (a `.git` file whose `gitdir:` points into `.git/worktrees/<name>`, such as Claude Code's `.claude/worktrees`). Skips them when found via scanning, and allows them when explicitly targeted, using the same `FileSystem.IsTargeted` check as `ForkDetector`. Submodules (`.git` file pointing into `.git/modules`) are not skipped
 
