@@ -109,7 +109,7 @@ packageupdate --build
  * For every `PackageVersion` that is not pinned, query those sources using the [NuGet client SDK](https://learn.microsoft.com/en-us/nuget/reference/nuget-client-sdk). A package whose current version is deprecated is migrated to its alternative. Every other package is moved to the highest listed version, where a stable version never moves to a pre-release.
  * Write `Directory.Packages.props` back, preserving the original newlines, indentation and comments.
  * In the `*.csproj` files under the solution, rename the `PackageReference` of any migrated package, and move every `VersionOverride` forward.
- * Warn of each [known vulnerability](#vulnerability-warnings) in the version a package or `VersionOverride` is left at, unless `NuGetAudit`, `NuGetAuditLevel` or `NuGetAuditSuppress` leave it out.
+ * Warn of each [known vulnerability](#vulnerability-warnings) in the version a package or `VersionOverride` is left at, pinned ones included, unless `NuGetAudit`, `NuGetAuditLevel` or `NuGetAuditSuppress` leave it out.
  * Recursively scan the target directory for `dotnet-tools.json` manifests, and move every tool that is not pinned forward.
  * Optionally build each solution after it has been updated.
  * A solution or tool manifest that fails does not stop the rest. The exit code is 1 if any failed, otherwise 0. A failure is anything logged as an error, such as a solution without a `Directory.Packages.props`, a `Directory.Packages.props` or csproj that is not valid XML, a source that could not be reached, or a build that failed. A `dotnet-tools.json` that is not valid JSON is only a warning.
@@ -275,7 +275,7 @@ The [NuGetAudit settings](https://learn.microsoft.com/nuget/concepts/auditing-pa
  * The settings are read from every `*.props`, `*.targets` and project file under the `Directory.Packages.props` directory, and from any `Directory.Build.props` or `Directory.Build.targets` above it.
  * MSBuild applies a setting in a project file only to that project, but a central version is shared by every project, so the quietest setting found anywhere applies to the whole solution: `NuGetAudit` false in any file turns the warnings off, the highest `NuGetAuditLevel` wins, and a suppression anywhere applies to every package. Conditions are not evaluated, and a value that uses a property or item is ignored.
  * Vulnerability data comes from the package metadata of the source the version was found on. nuget.org includes it. Other feeds may not, and `auditSources` is not used.
- * Pinned packages and dotnet tools are not checked. Restore still warns of a vulnerable pinned package.
+ * Pinned packages and `VersionOverride`s are checked too, at their pinned version, though never updated. Dotnet tools are not checked.
 
 
 ## Package Version Pinning
@@ -348,7 +348,7 @@ dotnet run -- update
 ```
 
 - All packages **without** `Pinned="true"` will be checked for updates
-- Pinned packages are skipped entirely
+- Pinned packages are not updated, only [checked for vulnerabilities](#vulnerability-warnings)
 
 
 #### When Running Update Specific Package
@@ -357,7 +357,7 @@ dotnet run -- update
 dotnet run -- update --package System.ValueTuple
 ```
 
-- Even when explicitly targeting a pinned package, it will **not** be updated
+- Even when explicitly targeting a pinned package, it will **not** be updated, only checked for vulnerabilities
 - The pin is always respected, regardless of how the updater is invoked
 
 
