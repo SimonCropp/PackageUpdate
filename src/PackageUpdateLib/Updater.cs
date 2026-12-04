@@ -260,8 +260,7 @@
         foreach (var vulnerability in metadata.Vulnerabilities)
         {
             var advisoryUrl = vulnerability.AdvisoryUrl;
-            if (advisoryUrl == null ||
-                !audit.Reports(vulnerability.Severity, advisoryUrl))
+            if (!audit.Reports(vulnerability.Severity, advisoryUrl))
             {
                 continue;
             }
@@ -620,7 +619,7 @@
         await using var prefetch = Prefetch.Start(
             OverridesToPrefetch(directory, packageName, sources),
             _ => _.Pinned ?
-                (Task)GetPinnedMetadata(_.Package, _.Version, sources, audit, cache, logger) :
+                GetPinnedMetadata(_.Package, _.Version, sources, audit, cache, logger) :
                 PrefetchOverride(_.Package, _.Version, sources, audit, cache, logger));
 
         foreach (var csprojPath in EnumerateCsprojFiles(directory))
