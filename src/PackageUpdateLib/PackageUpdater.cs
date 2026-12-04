@@ -12,7 +12,7 @@ public static class PackageUpdater
     /// </summary>
     /// <param name="directory">Searched recursively for solutions and dotnet-tools.json files.</param>
     /// <param name="package">Only this package or tool is updated, matched case-insensitively. Every one when null.</param>
-    /// <param name="build">Builds each solution after its packages are updated.</param>
+    /// <param name="build">Builds each solution after its packages are updated, when any of them changed.</param>
     /// <param name="progress">Told each file, and each package or tool in it, as work on it starts. Nothing is reported when null.</param>
     /// <param name="logger">Told what is updated, skipped, or fails. Nothing is logged when null.</param>
     /// <returns>
@@ -28,7 +28,7 @@ public static class PackageUpdater
     /// </summary>
     /// <param name="directory">Searched recursively for solutions and dotnet-tools.json files.</param>
     /// <param name="package">Only this package or tool is updated, matched case-insensitively. Every one when null.</param>
-    /// <param name="build">Builds each solution after its packages are updated.</param>
+    /// <param name="build">Builds each solution after its packages are updated, when any of them changed.</param>
     /// <param name="progress">Told each file, and each package or tool in it, as work on it starts. Nothing is reported when null.</param>
     /// <param name="logger">Told what is updated, skipped, or fails. Nothing is logged when null.</param>
     /// <param name="alwaysSkipForks">
@@ -59,8 +59,10 @@ public static class PackageUpdater
         {
             RefreshMemoryCache = true
         };
-        // Multiple solutions can resolve to the same props file, so only update it once
-        var updatedProps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Multiple solutions can resolve to the same props file, so only update it once.
+        // Each props file maps to whether its update changed anything, so every solution
+        // sharing it knows whether it needs a build
+        var updatedProps = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         var result = new UpdateResult();
 
         // Found up front, so progress can say how many there are.
@@ -86,7 +88,8 @@ public static class PackageUpdater
             await TryProcessToolManifest(cache, manifest, package, packageStarted, logger, result);
         }
 
-        if (build)
+        // Only solutions whose props file changed were built, so otherwise no build server was started
+        if (build && updatedProps.ContainsValue(true))
         {
             await DotnetStarter.Shutdown(logger);
         }
@@ -131,7 +134,7 @@ public static class PackageUpdater
             progress.Report(new(file, fileNumber, fileCount, package, packageNumber, packageCount));
     }
 
-    static async Task TryProcessSolution(SourceCacheContext cache, string solution, string? package, bool build, string targetDirectory, HashSet<string> updatedProps, Action<string, int, int>? packageStarted, ILogger logger, UpdateResult result)
+    static async Task TryProcessSolution(SourceCacheContext cache, string solution, string? package, bool build, string targetDirectory, Dictionary<string, bool> updatedProps, Action<string, int, int>? packageStarted, ILogger logger, UpdateResult result)
     {
         try
         {
@@ -192,7 +195,7 @@ public static class PackageUpdater
         logger.LogInformation("    Updated in {Elapsed}", Formatter.FormatElapsed(stopwatch.Elapsed));
     }
 
-    static async Task ProcessSolution(SourceCacheContext cache, string solution, string? package, bool build, string targetDirectory, HashSet<string> updatedProps, Action<string, int, int>? packageStarted, ILogger logger, UpdateResult result)
+    static async Task ProcessSolution(SourceCacheContext cache, string solution, string? package, bool build, string targetDirectory, Dictionary<string, bool> updatedProps, Action<string, int, int>? packageStarted, ILogger logger, UpdateResult result)
     {
         if (Excluder.ShouldExclude(solution))
         {
@@ -212,10 +215,24 @@ public static class PackageUpdater
             return;
         }
 
-        if (updatedProps.Add(propsLocation))
+        if (!updatedProps.TryGetValue(propsLocation, out var changed))
         {
             var stopwatch = Stopwatch.StartNew();
-            await Updater.Update(cache, propsLocation, package, packageStarted, logger, result);
+            // Changes to the props file and to its csproj files (VersionOverride, migrations)
+            // are all added to the result during this call
+            var changeCount = result.Changes.Count;
+            try
+            {
+                await Updater.Update(cache, propsLocation, package, packageStarted, logger, result);
+            }
+            finally
+            {
+                // Recorded even when the update throws, so it is not attempted again for
+                // another solution sharing the props file
+                changed = result.Changes.Count > changeCount;
+                updatedProps[propsLocation] = changed;
+            }
+
             logger.LogInformation("    Updated {Props} in {Elapsed}", propsLocation, Formatter.FormatElapsed(stopwatch.Elapsed));
         }
         else
@@ -223,9 +240,18 @@ public static class PackageUpdater
             logger.LogInformation("    Already updated: {Props}", propsLocation);
         }
 
-        if (build)
+        if (!build)
+        {
+            return;
+        }
+
+        if (changed)
         {
             await DotnetStarter.Build(solution, logger);
+        }
+        else
+        {
+            logger.LogInformation("    No changes. Skipping build: {Solution}", solution);
         }
     }
 }
