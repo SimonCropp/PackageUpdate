@@ -96,7 +96,7 @@ packageupdate --build
 2. **Fork and Worktree Detection** (`ForkDetector.ShouldSkip`, `WorktreeDetector.ShouldSkip`): Skips forked repos (those with an "upstream" remote) and linked git worktrees unless explicitly targeted
 3. **Solution Validation**: Checks for `Directory.Packages.props` (CPM requirement) and applies exclusion rules
 4. **Package Update** (`Updater.Update`): Updates package versions in `Directory.Packages.props`
-5. **Optional Build** (`DotnetStarter.Build`): Builds solution after update if `--build` flag is provided
+5. **Optional Build** (`DotnetStarter.Build`): Builds solution after update if `--build` flag is provided, only when the update of its props file (or that props file's csproj VersionOverrides and migrations) added a change to the result. A solution sharing an already updated props file builds if that update changed something. The build server is shut down only when something was built
 6. **Tool Manifest Update** (`ToolUpdater.Update`): Scans the target directory for `dotnet-tools.json` manifests and updates tool versions. This scan is independent of the solution scan, since `.config/dotnet-tools.json` usually sits at the repo root while the solution sits in a sub directory
 7. **Exit Code** (Program.cs): 1 when the returned `UpdateResult.Succeeded` is false, otherwise 0
 

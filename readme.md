@@ -89,7 +89,7 @@ packageupdate --package packageName
 
 #### Build
 
-Build the solution after the update
+Build the solution after the update. A solution is only built when the update changed something
 
 ```ps
 packageupdate -b

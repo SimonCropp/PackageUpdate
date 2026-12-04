@@ -189,6 +189,88 @@ public class PackageUpdaterTests
         await Assert.That(result.Problems).IsEmpty();
     }
 
+    // The solution references a project that does not exist, so building it would fail
+    [Test]
+    public async Task Build_SkippedWhenNothingChanged()
+    {
+        using var directory = new TempDirectory();
+        await File.WriteAllTextAsync(
+            Path.Combine(directory, "nuget.config"),
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <configuration>
+              <packageSources>
+                <clear />
+              </packageSources>
+            </configuration>
+            """);
+        var solution = Path.Combine(directory, "Sample.slnx");
+        await File.WriteAllTextAsync(
+            solution,
+            """
+            <Solution>
+              <Project Path="Missing/Missing.csproj" />
+            </Solution>
+            """);
+        await File.WriteAllTextAsync(
+            Path.Combine(directory, "Directory.Packages.props"),
+            """
+            <Project>
+              <ItemGroup>
+              </ItemGroup>
+            </Project>
+            """);
+
+        var logger = new RecordingLogger();
+        var result = await PackageUpdater.Run(directory, null, true, null, logger);
+
+        await Assert.That(result.Succeeded).IsTrue();
+        await Assert.That(result.Changes).IsEmpty();
+        await Assert.That(logger.Messages).Contains($"    No changes. Skipping build: {solution}");
+        await Assert.That(logger.Messages).DoesNotContain($"    Build {solution}");
+        await Assert.That(logger.Messages).DoesNotContain("Shutdown dotnet build");
+    }
+
+    // Both solutions share the props file, so the second builds on the first's change.
+    [Test]
+    public async Task Build_RunsForEachSolutionSharingChangedProps()
+    {
+        using var directory = new TempDirectory();
+        await File.WriteAllTextAsync(
+            Path.Combine(directory, "nuget.config"),
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <configuration>
+              <packageSources>
+                <clear />
+                <add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3" />
+              </packageSources>
+            </configuration>
+            """);
+        await File.WriteAllTextAsync(
+            Path.Combine(directory, "Directory.Packages.props"),
+            """
+            <Project>
+              <ItemGroup>
+                <PackageVersion Include="Newtonsoft.Json" Version="12.0.1" />
+              </ItemGroup>
+            </Project>
+            """);
+        var first = Path.Combine(Directory.CreateDirectory(Path.Combine(directory, "First")).FullName, "First.slnx");
+        await File.WriteAllTextAsync(first, "<Solution />");
+        var second = Path.Combine(Directory.CreateDirectory(Path.Combine(directory, "Second")).FullName, "Second.slnx");
+        await File.WriteAllTextAsync(second, "<Solution />");
+
+        var logger = new RecordingLogger();
+        var result = await PackageUpdater.Run(directory, null, true, null, logger);
+
+        await Assert.That(result.Succeeded).IsTrue();
+        await Assert.That(result.Changes).IsNotEmpty();
+        await Assert.That(logger.Messages).Contains($"    Build {first}");
+        await Assert.That(logger.Messages).Contains($"    Build {second}");
+        await Assert.That(logger.Messages).Contains("Shutdown dotnet build");
+    }
+
     static string Relative(string directory, string file) =>
         Path.GetRelativePath(directory, file).Replace('\\', '/');
 
