@@ -9,7 +9,11 @@ public class MinPublishAgeTests
         var feed = Path.Combine(directory, "feed");
         Directory.CreateDirectory(feed);
         var tenDaysAgo = DateTime.UtcNow.AddDays(-10);
-        foreach (var id in new[] {"Contoso.Exempt", "Other.Package"})
+        foreach (var id in new[]
+                 {
+                     "Contoso.Exempt",
+                     "Other.Package"
+                 })
         {
             LocalFeed.WritePackage(feed, id, "1.0.0", tenDaysAgo);
             LocalFeed.WritePackage(feed, id, "1.1.0", tenDaysAgo);
@@ -97,21 +101,21 @@ public class MinPublishAgeTests
     static DateTimeOffset now = new(2026, 11, 15, 0, 0, 0, TimeSpan.Zero);
 
     [Test]
-    public async Task CooldownSkipReason_NoMinPublishAge() =>
-        await Assert.That(Updater.CooldownSkipReason(null, TimeSpan.Zero, now)).IsNull();
+    public async Task MinPublishAgeSkipReason_NoMinPublishAge() =>
+        await Assert.That(Updater.MinPublishAgeSkipReason(null, TimeSpan.Zero, now)).IsNull();
 
     [Test]
-    public async Task CooldownSkipReason_OldEnough() =>
-        await Assert.That(Updater.CooldownSkipReason(now.AddHours(-48), TimeSpan.FromHours(48), now)).IsNull();
+    public async Task MinPublishAgeSkipReason_OldEnough() =>
+        await Assert.That(Updater.MinPublishAgeSkipReason(now.AddHours(-48), TimeSpan.FromHours(48), now)).IsNull();
 
     [Test]
-    public async Task CooldownSkipReason_TooNew() =>
-        await Assert.That(Updater.CooldownSkipReason(now.AddHours(-47), TimeSpan.FromHours(48), now))
+    public async Task MinPublishAgeSkipReason_TooNew() =>
+        await Assert.That(Updater.MinPublishAgeSkipReason(now.AddHours(-47), TimeSpan.FromHours(48), now))
             .IsEqualTo("published within minPublishAgeHours");
 
     // A version whose age cannot be known is never assumed to be old enough
     [Test]
-    public async Task CooldownSkipReason_NoPublishDate() =>
-        await Assert.That(Updater.CooldownSkipReason(null, TimeSpan.FromHours(48), now))
+    public async Task MinPublishAgeSkipReason_NoPublishDate() =>
+        await Assert.That(Updater.MinPublishAgeSkipReason(null, TimeSpan.FromHours(48), now))
             .IsEqualTo("no publish date to check against minPublishAgeHours");
 }

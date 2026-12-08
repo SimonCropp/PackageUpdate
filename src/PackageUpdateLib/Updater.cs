@@ -18,17 +18,19 @@
         ILogger? logger = null)
     {
         var result = new UpdateResult();
-        await Update(cache, directoryPackagesPropsPath, packageName, packageStarted, logger ?? NullLogger.Instance, result);
+        await Update(cache, directoryPackagesPropsPath, packageName, packageStarted, logger ?? NullLogger.Instance, UpdatePlan.Latest, result);
         return result;
     }
 
     // Adds to the result as each file is saved, so a later file throwing still leaves what was written.
+    // A preview saves nothing, but adds to the result where it would have saved.
     internal static async Task Update(
         SourceCacheContext cache,
         string directoryPackagesPropsPath,
         string? packageName,
         Action<string, int, int>? packageStarted,
         ILogger logger,
+        UpdatePlan plan,
         UpdateResult result)
     {
         var directory = Path.GetDirectoryName(directoryPackagesPropsPath)!;
@@ -85,7 +87,7 @@
         // requests overlap rather than each waiting on the last
         await using var prefetch = Prefetch.Start(
             packageVersions,
-            _ => PrefetchPackage(_.Package!, _.CurrentVersion!, sources, cache, logger));
+            _ => PrefetchPackage(directoryPackagesPropsPath, _.Package!, _.CurrentVersion!, sources, plan, cache, logger));
         await using var pinnedPrefetch = Prefetch.Start(
             pinnedVersions,
             _ => GetPinnedMetadata(_.Package, _.CurrentVersion, sources, audit, cache, logger));
@@ -125,7 +127,9 @@
                 cache,
                 logger);
 
-            if (currentMetadata != null)
+            // Where only picked changes are made, a package is migrated only when its migration was picked
+            if (currentMetadata != null &&
+                plan.Allows(PackageChangeKind.Migration, directoryPackagesPropsPath, package.Package!, currentVersion))
             {
                 var deprecation = await currentMetadata.GetDeprecationMetadataAsync();
                 if (deprecation != null)
@@ -134,7 +138,9 @@
                         editor,
                         package.Element,
                         package.Package!,
+                        currentVersion,
                         deprecation,
+                        plan,
                         sources,
                         cache,
                         xml,
@@ -144,15 +150,16 @@
 
                     if (migration != null)
                     {
-                        var (alternative, alternativeMetadata) = migration.Value;
-                        var alternativeVersion = alternativeMetadata.Identity.Version;
-                        finalVersions.Add((alternative, alternativeMetadata));
+                        var (alternative, alternativeTarget) = migration.Value;
+                        finalVersions.Add((alternative, alternativeTarget.Metadata));
                         var projects = new List<string>();
                         changes.Add(
-                            new(PackageChangeKind.Migration, directoryPackagesPropsPath, package.Package!, currentVersion, alternativeVersion)
+                            new(PackageChangeKind.Migration, directoryPackagesPropsPath, package.Package!, currentVersion, alternativeTarget.Version)
                             {
                                 Alternative = alternative,
-                                Projects = projects
+                                Projects = projects,
+                                Published = alternativeTarget.Metadata.Published,
+                                MinPublishAge = sources.MinPublishAge(alternative, alternativeTarget.Source)
                             });
                         migrations.Add((package.Package!, alternative, projects));
                         // Migration successful, skip normal version update
@@ -162,15 +169,18 @@
                 }
             }
 
-            var latestMetadata = await GetLatestVersion(
+            var target = await GetTarget(
+                plan,
+                PackageChangeKind.Version,
+                directoryPackagesPropsPath,
                 package.Package!,
                 currentVersion,
                 sources.For(package.Package!),
                 cache,
                 logger);
 
-            if (latestMetadata == null ||
-                latestMetadata.Identity.Version <= currentVersion)
+            if (target == null ||
+                target.Version <= currentVersion)
             {
                 if (currentMetadata != null)
                 {
@@ -180,13 +190,18 @@
                 continue;
             }
 
-            var latestVersion = latestMetadata.Identity.Version;
+            var latestVersion = target.Version;
 
             // Update the Version attribute
             editor.SetAttribute(package.Element, "Version", latestVersion.ToString());
             logger.LogInformation("Updated {Package}: {NuGetVersion} -> {LatestVersion}", package.Package, currentVersion, latestVersion);
-            changes.Add(new(PackageChangeKind.Version, directoryPackagesPropsPath, package.Package!, currentVersion, latestVersion));
-            finalVersions.Add((package.Package!, latestMetadata));
+            changes.Add(
+                new(PackageChangeKind.Version, directoryPackagesPropsPath, package.Package!, currentVersion, latestVersion)
+                {
+                    Published = target.Metadata.Published,
+                    MinPublishAge = sources.MinPublishAge(package.Package!, target.Source)
+                });
+            finalVersions.Add((package.Package!, target.Metadata));
         }
 
         foreach (var (package, currentVersion) in pinnedVersions)
@@ -198,7 +213,11 @@
             }
         }
 
-        await editor.Save(directoryPackagesPropsPath);
+        if (plan.Writes)
+        {
+            await editor.Save(directoryPackagesPropsPath);
+        }
+
         foreach (var change in changes)
         {
             result.Add(change);
@@ -212,11 +231,11 @@
         // Update PackageReference entries in csproj files for migrated packages
         if (migrations.Count > 0)
         {
-            await UpdateCsprojFiles(directory, migrations, logger);
+            await UpdateCsprojFiles(directory, migrations, plan, logger);
         }
 
         // Update VersionOverride entries in csproj files (e.g. test projects tracking a pre-release)
-        await UpdateVersionOverrides(directory, packageName, sources, audit, cache, logger, result);
+        await UpdateVersionOverrides(directory, packageName, sources, audit, plan, cache, logger, result);
     }
 
     // The metadata of a pinned version, for the vulnerability check alone, so not looked up when
@@ -296,8 +315,8 @@
         };
 
     // The lookups the loop in Update makes for a package: the metadata of its current version, for
-    // the deprecation check, the alternative it would migrate to, and its latest version
-    static async Task PrefetchPackage(string package, string version, ConfiguredSources sources, SourceCacheContext cache, ILogger logger)
+    // the deprecation check, the alternative it would migrate to, and the version it would move to
+    static async Task PrefetchPackage(string file, string package, string version, ConfiguredSources sources, UpdatePlan plan, SourceCacheContext cache, ILogger logger)
     {
         if (!NuGetVersion.TryParse(version, out var currentVersion) ||
             sources.IsUnmapped(package))
@@ -307,48 +326,151 @@
 
         var packageSources = sources.For(package);
         var currentMetadata = await GetPackageMetadata(package, currentVersion, packageSources, cache, logger);
-        if (currentMetadata != null)
+        if (currentMetadata != null &&
+            plan.Allows(PackageChangeKind.Migration, file, package, currentVersion))
         {
             var deprecation = await currentMetadata.GetDeprecationMetadataAsync();
             var alternative = deprecation?.AlternatePackage?.PackageId;
             if (alternative != null)
             {
-                await GetLatestVersion(alternative, anyVersion, sources.For(alternative), cache, logger);
+                await GetAlternativeTarget(plan, file, package, currentVersion, alternative, sources, cache, logger);
             }
         }
 
-        await GetLatestVersion(package, currentVersion, packageSources, cache, logger);
+        await GetTarget(plan, PackageChangeKind.Version, file, package, currentVersion, packageSources, cache, logger);
     }
 
     // Where a migration's alternative is looked up from, so any version of it is newer
     static NuGetVersion anyVersion = new(0, 0, 0);
 
     /// <summary>
-    /// The latest version to move to from the current version, or null when there is none.
-    /// The result is reused for the life of the cache, for the same sources, and a lookup still in
-    /// progress is shared with every caller that asks for the same one.
+    /// The version to move a package or tool to from the version it is at, and the source it was
+    /// found in: its latest, or, where only picked changes are made, the version picked for it, null
+    /// when none was.
     /// </summary>
-    public static Task<IPackageSearchMetadata?> GetLatestVersion(
-        string package,
-        NuGetVersion currentVersion,
-        List<PackageSource> sources,
-        SourceCacheContext cache,
-        ILogger? logger = null)
-    {
-        var resolvedLogger = logger ?? NullLogger.Instance;
-        return LookupCache.For(cache, sources).Latest.GetOrStart(
-            (package, currentVersion),
-            () => FindLatestVersion(package, currentVersion, sources, cache, resolvedLogger));
-    }
-
-    static async Task<IPackageSearchMetadata?> FindLatestVersion(
+    internal static Task<FoundVersion?> GetTarget(
+        UpdatePlan plan,
+        PackageChangeKind kind,
+        string file,
         string package,
         NuGetVersion currentVersion,
         List<PackageSource> sources,
         SourceCacheContext cache,
         ILogger logger)
     {
-        IPackageSearchMetadata? latestMetadata = null;
+        if (!plan.IsPicked)
+        {
+            return GetLatest(package, currentVersion, sources, cache, logger);
+        }
+
+        var picked = plan.Find(kind, file, package, currentVersion);
+        if (picked == null)
+        {
+            return Task.FromResult<FoundVersion?>(null);
+        }
+
+        return FindPickedVersion(package, picked.To, sources, cache, logger);
+    }
+
+    // The version a deprecated package migrates to: the latest of its alternative, or, where only
+    // picked changes are made, the version picked, so long as the alternative is still the one picked
+    static Task<FoundVersion?> GetAlternativeTarget(
+        UpdatePlan plan,
+        string file,
+        string package,
+        NuGetVersion currentVersion,
+        string alternative,
+        ConfiguredSources sources,
+        SourceCacheContext cache,
+        ILogger logger)
+    {
+        var alternativeSources = sources.For(alternative);
+        if (!plan.IsPicked)
+        {
+            return GetLatest(alternative, anyVersion, alternativeSources, cache, logger);
+        }
+
+        var picked = plan.Find(PackageChangeKind.Migration, file, package, currentVersion);
+        if (picked == null ||
+            !string.Equals(picked.Alternative, alternative, StringComparison.OrdinalIgnoreCase))
+        {
+            return Task.FromResult<FoundVersion?>(null);
+        }
+
+        return FindPickedVersion(alternative, picked.To, alternativeSources, cache, logger);
+    }
+
+    // The version picked, from the first source that has it and in which it has reached the source's
+    // minimum publish age. One that hasn't in any, from a nuget.config changed since the preview say,
+    // is not moved to
+    static async Task<FoundVersion?> FindPickedVersion(
+        string package,
+        NuGetVersion version,
+        List<PackageSource> sources,
+        SourceCacheContext cache,
+        ILogger logger)
+    {
+        foreach (var source in sources)
+        {
+            var metadata = await GetPackageMetadata(package, version, [source], cache, logger);
+            if (metadata == null)
+            {
+                continue;
+            }
+
+            var skip = MinPublishAgeSkipReason(metadata.Published, source.MinPublishAge, DateTimeOffset.UtcNow);
+            if (skip != null)
+            {
+                logger.LogInformation(
+                    "Skipped {Package} {Version} from {Source}: {Reason}",
+                    package,
+                    version,
+                    source.Name,
+                    skip);
+                continue;
+            }
+
+            return new(metadata, source);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The latest version to move to from the current version, or null when there is none.
+    /// The result is reused for the life of the cache, for the same sources, and a lookup still in
+    /// progress is shared with every caller that asks for the same one.
+    /// </summary>
+    public static async Task<IPackageSearchMetadata?> GetLatestVersion(
+        string package,
+        NuGetVersion currentVersion,
+        List<PackageSource> sources,
+        SourceCacheContext cache,
+        ILogger? logger = null)
+    {
+        var latest = await GetLatest(package, currentVersion, sources, cache, logger ?? NullLogger.Instance);
+        return latest?.Metadata;
+    }
+
+    // The latest version to move to from the current version, and the source it was found in
+    static Task<FoundVersion?> GetLatest(
+        string package,
+        NuGetVersion currentVersion,
+        List<PackageSource> sources,
+        SourceCacheContext cache,
+        ILogger logger) =>
+        LookupCache.For(cache, sources).Latest.GetOrStart(
+            (package, currentVersion),
+            () => FindLatestVersion(package, currentVersion, sources, cache, logger));
+
+    static async Task<FoundVersion?> FindLatestVersion(
+        string package,
+        NuGetVersion currentVersion,
+        List<PackageSource> sources,
+        SourceCacheContext cache,
+        ILogger logger)
+    {
+        FoundVersion? latest = null;
 
         foreach (var source in sources)
         {
@@ -360,8 +482,8 @@
             {
                 // Candidates are newest first, so once one is no newer than the best from an earlier
                 // source, none of the rest can beat it either. Stop before fetching their metadata
-                if (latestMetadata != null &&
-                    candidate <= latestMetadata.Identity.Version)
+                if (latest != null &&
+                    candidate <= latest.Version)
                 {
                     break;
                 }
@@ -378,32 +500,32 @@
                     continue;
                 }
 
-                // Skip versions newer than the source's minPublishAgeHours cooldown
-                var cooldownSkip = CooldownSkipReason(metadata.Published, source.MinPublishAge, DateTimeOffset.UtcNow);
-                if (cooldownSkip != null)
+                // Skip versions that haven't reached the source's minimum publish age
+                var skip = MinPublishAgeSkipReason(metadata.Published, source.MinPublishAge, DateTimeOffset.UtcNow);
+                if (skip != null)
                 {
                     logger.LogInformation(
                         "Skipped {Package} {Version} from {Source}: {Reason}",
                         package,
                         candidate,
                         source.Name,
-                        cooldownSkip);
+                        skip);
                     continue;
                 }
 
                 // The newest selectable version from this source, and newer than any from earlier sources
-                latestMetadata = metadata;
+                latest = new(metadata, source);
                 break;
             }
         }
 
-        return latestMetadata;
+        return latest;
     }
 
     // Why a version cannot be selected under the source's minimum publish age, or null when it can.
     // NuGet errors on a version with no publish date rather than assume it is old enough. It is
     // skipped here instead, so one version without a date does not fail the whole file.
-    internal static string? CooldownSkipReason(DateTimeOffset? published, TimeSpan minPublishAge, DateTimeOffset now)
+    internal static string? MinPublishAgeSkipReason(DateTimeOffset? published, TimeSpan minPublishAge, DateTimeOffset now)
     {
         if (minPublishAge <= TimeSpan.Zero)
         {
@@ -460,11 +582,13 @@
         return null;
     }
 
-    static async Task<(string Alternative, IPackageSearchMetadata Metadata)?> TryMigratePackage(
+    static async Task<(string Alternative, FoundVersion Target)?> TryMigratePackage(
         XmlEditor editor,
         XElement packageElement,
         string currentPackage,
+        NuGetVersion currentVersion,
         PackageDeprecationMetadata deprecation,
+        UpdatePlan plan,
         ConfiguredSources sources,
         SourceCacheContext cache,
         XDocument xml,
@@ -519,14 +643,17 @@
         }
 
         // Verify alternate package exists in NuGet sources
-        var alternateMetadata = await GetLatestVersion(
+        var alternateTarget = await GetAlternativeTarget(
+            plan,
+            directoryPackagesPropsPath,
+            currentPackage,
+            currentVersion,
             alternateId,
-            anyVersion,
-            sources.For(alternateId),
+            sources,
             cache,
             logger);
 
-        if (alternateMetadata == null)
+        if (alternateTarget == null)
         {
             logger.LogWarning(
                 "Package {Package} is deprecated with alternative {Alternative}, but alternative not found in sources",
@@ -546,8 +673,8 @@
         // Perform migration: update Include attribute and Version
         editor.SetAttribute(packageElement, "Include", alternateId);
 
-        // Always use the latest version of the alternate package
-        var targetVersion = alternateMetadata.Identity.Version;
+        // The latest version of the alternate package, or the version picked of it
+        var targetVersion = alternateTarget.Version;
         editor.SetAttribute(packageElement, "Version", targetVersion.ToString());
 
         logger.LogInformation(
@@ -557,10 +684,10 @@
             targetVersion,
             reasons);
 
-        return (alternateId, alternateMetadata);
+        return (alternateId, alternateTarget);
     }
 
-    static async Task UpdateCsprojFiles(string directory, List<(string OldPackage, string NewPackage, List<string> Projects)> migrations, ILogger logger)
+    static async Task UpdateCsprojFiles(string directory, List<(string OldPackage, string NewPackage, List<string> Projects)> migrations, UpdatePlan plan, ILogger logger)
     {
         // Find all csproj files recursively
         var csprojFiles = EnumerateCsprojFiles(directory);
@@ -597,7 +724,11 @@
                 }
             }
 
-            await editor.Save(csprojPath);
+            if (plan.Writes)
+            {
+                await editor.Save(csprojPath);
+            }
+
             foreach (var projects in renamedIn)
             {
                 projects.Add(csprojPath);
@@ -610,6 +741,7 @@
         string? packageName,
         ConfiguredSources sources,
         AuditSettings audit,
+        UpdatePlan plan,
         SourceCacheContext cache,
         ILogger logger,
         UpdateResult result)
@@ -618,9 +750,7 @@
         // have only one or two
         await using var prefetch = Prefetch.Start(
             OverridesToPrefetch(directory, packageName, sources),
-            _ => _.Pinned ?
-                GetPinnedMetadata(_.Package, _.Version, sources, audit, cache, logger) :
-                PrefetchOverride(_.Package, _.Version, sources, audit, cache, logger));
+            _ => _.Pinned ? GetPinnedMetadata(_.Package, _.Version, sources, audit, cache, logger) : PrefetchOverride(_.File, _.Package, _.Version, sources, audit, plan, cache, logger));
 
         foreach (var csprojPath in EnumerateCsprojFiles(directory))
         {
@@ -664,15 +794,18 @@
 
                 // An override follows the same rule as a central version: a stable override only moves
                 // to a newer stable, a pre-release override also considers pre-releases
-                var latestMetadata = await GetLatestVersion(
+                var target = await GetTarget(
+                    plan,
+                    PackageChangeKind.VersionOverride,
+                    csprojPath,
                     packageOverride.Package,
                     currentVersion,
                     sources.For(packageOverride.Package),
                     cache,
                     logger);
 
-                if (latestMetadata == null ||
-                    latestMetadata.Identity.Version <= currentVersion)
+                if (target == null ||
+                    target.Version <= currentVersion)
                 {
                     // Only looked up for the vulnerability check, so not when NuGetAudit is false
                     if (audit.Enabled)
@@ -692,9 +825,9 @@
                     continue;
                 }
 
-                var latestVersion = latestMetadata.Identity.Version;
+                var latestVersion = target.Version;
 
-                finalVersions.Add((packageOverride.Package, latestMetadata));
+                finalVersions.Add((packageOverride.Package, target.Metadata));
                 editor.SetAttribute(packageOverride.Element, "VersionOverride", latestVersion.ToString());
                 logger.LogInformation(
                     "Updated {Package} VersionOverride: {NuGetVersion} -> {LatestVersion} in {File}",
@@ -702,10 +835,19 @@
                     currentVersion,
                     latestVersion,
                     Path.GetFileName(csprojPath));
-                changes.Add(new(PackageChangeKind.VersionOverride, csprojPath, packageOverride.Package, currentVersion, latestVersion));
+                changes.Add(
+                    new(PackageChangeKind.VersionOverride, csprojPath, packageOverride.Package, currentVersion, latestVersion)
+                    {
+                        Published = target.Metadata.Published,
+                        MinPublishAge = sources.MinPublishAge(packageOverride.Package, target.Source)
+                    });
             }
 
-            await editor.Save(csprojPath);
+            if (plan.Writes)
+            {
+                await editor.Save(csprojPath);
+            }
+
             foreach (var change in changes)
             {
                 result.Add(change);
@@ -718,15 +860,15 @@
         }
     }
 
-    // The lookups the loop in UpdateVersionOverrides makes for an override: its latest version, and the
-    // metadata of its current version when it is not updated, for the vulnerability check
-    static async Task PrefetchOverride(string package, NuGetVersion currentVersion, ConfiguredSources sources, AuditSettings audit, SourceCacheContext cache, ILogger logger)
+    // The lookups the loop in UpdateVersionOverrides makes for an override: the version it would move
+    // to, and the metadata of its current version when it is not updated, for the vulnerability check
+    static async Task PrefetchOverride(string file, string package, NuGetVersion currentVersion, ConfiguredSources sources, AuditSettings audit, UpdatePlan plan, SourceCacheContext cache, ILogger logger)
     {
         var packageSources = sources.For(package);
-        var latestMetadata = await GetLatestVersion(package, currentVersion, packageSources, cache, logger);
+        var target = await GetTarget(plan, PackageChangeKind.VersionOverride, file, package, currentVersion, packageSources, cache, logger);
         if (audit.Enabled &&
-            (latestMetadata == null ||
-             latestMetadata.Identity.Version <= currentVersion))
+            (target == null ||
+             target.Version <= currentVersion))
         {
             await GetPackageMetadata(package, currentVersion, packageSources, cache, logger);
         }
@@ -752,7 +894,7 @@
 
     // The VersionOverrides the loop in UpdateVersionOverrides looks up, read ahead of it. A csproj
     // that cannot be read is left out, for the loop to fail on in order
-    static IEnumerable<(string Package, NuGetVersion Version, bool Pinned)> OverridesToPrefetch(string directory, string? packageName, ConfiguredSources sources)
+    static IEnumerable<(string File, string Package, NuGetVersion Version, bool Pinned)> OverridesToPrefetch(string directory, string? packageName, ConfiguredSources sources)
     {
         foreach (var csprojPath in EnumerateCsprojFiles(directory))
         {
@@ -772,7 +914,7 @@
                     NuGetVersion.TryParse(currentOverride, out var version) &&
                     !sources.IsUnmapped(package))
                 {
-                    yield return (package, version, pinned);
+                    yield return (csprojPath, package, version, pinned);
                 }
             }
         }

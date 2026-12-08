@@ -13,8 +13,8 @@ class LookupCache
     /// <summary>The metadata of a version, from the first source that has it.</summary>
     public ConcurrentDictionary<(string Package, NuGetVersion Version), Lazy<Task<IPackageSearchMetadata?>>> Metadata { get; } = new(PackageCacheKeyComparer.Instance);
 
-    /// <summary>The latest version to move to from a current version.</summary>
-    public ConcurrentDictionary<(string Package, NuGetVersion CurrentVersion), Lazy<Task<IPackageSearchMetadata?>>> Latest { get; } = new(PackageCacheKeyComparer.Instance);
+    /// <summary>The latest version to move to from a current version, and the source it was found in.</summary>
+    public ConcurrentDictionary<(string Package, NuGetVersion CurrentVersion), Lazy<Task<FoundVersion?>>> Latest { get; } = new(PackageCacheKeyComparer.Instance);
 
     public static LookupCache For(SourceCacheContext context, List<PackageSource> sources)
     {
