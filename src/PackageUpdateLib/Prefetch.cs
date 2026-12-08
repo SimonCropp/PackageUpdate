@@ -57,7 +57,7 @@ sealed class Prefetch : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         // Cancel rather than CancelAsync, so no further lookup starts once this returns
-        cancel.Cancel();
+        await cancel.CancelAsync();
         await running;
         cancel.Dispose();
     }
