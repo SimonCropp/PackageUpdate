@@ -56,8 +56,11 @@ sealed class Prefetch : IAsyncDisposable
     /// </summary>
     public async ValueTask DisposeAsync()
     {
-        // Cancel rather than CancelAsync, so no further lookup starts once this returns
-        await cancel.CancelAsync();
+        // Cancel rather than CancelAsync. Parallel.ForEachAsync stops via a registration on the token,
+        // which Cancel runs before it returns and CancelAsync runs later on the thread pool, so with
+        // CancelAsync a lookup that finishes in between starts the next item
+        // ReSharper disable once MethodHasAsyncOverload
+        cancel.Cancel();
         await running;
         cancel.Dispose();
     }

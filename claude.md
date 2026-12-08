@@ -279,7 +279,8 @@ Package WindowsAzure.Storage is deprecated with alternative Azure.Storage.Common
   - Each entry is the lookup task itself, shared via `SharedLookup.GetOrStart`, so a lookup still in progress is awaited rather than made again. A failed lookup is removed, so a later call tries again
 - Lookups are made ahead of time via `Prefetch`: before the loops over central packages, VersionOverrides (across every csproj) and tools, a bounded `Parallel.ForEachAsync` (`Prefetch.MaxConcurrentLookups`) starts each item's lookups, so their requests overlap. The loops are unchanged and go through the items in order, awaiting the shared lookups, so edits, migrations, logged changes, the result and progress stay in the same order as without it
   - A prefetch only looks up. It never logs a change, adds to the `UpdateResult` or edits a file; keep that in the loop. A failure in it is swallowed, for the loop to meet in order
-  - Disposing it (`await using`) stops it starting lookups and waits for those started, so none outlive the `SourceCacheContext`
+  - Its items are read before it starts (`OverridesToPrefetch` returns a list, not a lazy iterator). On Windows, a file still being read on a prefetch thread cannot be saved by the loop, which then fails the whole solution
+  - Disposing it (`await using`) stops it starting lookups and waits for those started, so none outlive the `SourceCacheContext`. It cancels with `Cancel`, not `CancelAsync`, which lets a lookup that finishes in the meantime start the next item
   - Loggers passed in must be thread-safe, since lookups (and NuGet.Protocol's own logging) run concurrently
 
 ### File Format Preservation

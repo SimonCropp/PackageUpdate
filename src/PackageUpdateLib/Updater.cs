@@ -892,10 +892,12 @@
         return overrides;
     }
 
-    // The VersionOverrides the loop in UpdateVersionOverrides looks up, read ahead of it. A csproj
-    // that cannot be read is left out, for the loop to fail on in order
-    static IEnumerable<(string File, string Package, NuGetVersion Version, bool Pinned)> OverridesToPrefetch(string directory, string? packageName, ConfiguredSources sources)
+    // The VersionOverrides the loop in UpdateVersionOverrides looks up, all read before it starts. Not
+    // read as the prefetch goes, since on Windows a csproj still being read there cannot be saved by
+    // the loop. A csproj that cannot be read is left out, for the loop to fail on in order
+    static List<(string File, string Package, NuGetVersion Version, bool Pinned)> OverridesToPrefetch(string directory, string? packageName, ConfiguredSources sources)
     {
+        var items = new List<(string File, string Package, NuGetVersion Version, bool Pinned)>();
         foreach (var csprojPath in EnumerateCsprojFiles(directory))
         {
             List<(XElement Element, string Package, string CurrentOverride, bool Pinned)> overrides;
@@ -914,10 +916,12 @@
                     NuGetVersion.TryParse(currentOverride, out var version) &&
                     !sources.IsUnmapped(package))
                 {
-                    yield return (csprojPath, package, version, pinned);
+                    items.Add((csprojPath, package, version, pinned));
                 }
             }
         }
+
+        return items;
     }
 
     // When --package is given, only that package is updated
