@@ -41,6 +41,26 @@ class ConfiguredSources(List<PackageSource> sources, MinPublishAgeExceptions exc
         mapping.IsEnabled &&
         For(package).Count == 0;
 
+    /// <summary>
+    /// The minimum publish age a version of the package found in the source was held to: none where
+    /// the package is exempt via minPublishAgeExceptions, the source's minPublishAgeHours otherwise,
+    /// and null where nuget.config sets neither.
+    /// </summary>
+    public TimeSpan? MinPublishAge(string package, PackageSource source)
+    {
+        if (exceptions.FindException(package) != null)
+        {
+            return TimeSpan.Zero;
+        }
+
+        if (source.MinPublishAge > TimeSpan.Zero)
+        {
+            return source.MinPublishAge;
+        }
+
+        return null;
+    }
+
     static PackageSource WithoutMinPublishAge(PackageSource source)
     {
         var clone = source.Clone();

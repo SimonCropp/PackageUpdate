@@ -1,0 +1,34 @@
+﻿[
+  {
+    Kind: Version,
+    File: Directory.Packages.props,
+    Package: Alpha,
+    From: 1.0.0,
+    To: 2.0.0,
+    PublishedDaysAgo: 10
+  },
+  {
+    Kind: Version,
+    File: Directory.Packages.props,
+    Package: Beta,
+    From: 1.0.0,
+    To: 1.1.0,
+    PublishedDaysAgo: 1
+  },
+  {
+    Kind: VersionOverride,
+    File: Sample.csproj,
+    Package: Gamma,
+    From: 1.0.0,
+    To: 1.5.0,
+    PublishedDaysAgo: 20
+  },
+  {
+    Kind: Tool,
+    File: .config/dotnet-tools.json,
+    Package: Delta.Tool,
+    From: 1.0.0,
+    To: 3.0.0,
+    PublishedDaysAgo: 5
+  }
+]

@@ -127,9 +127,17 @@ packageupdate --build
   - Malformed manifests are logged as a warning and reported as a `ManifestUnreadable` problem, not thrown
 
 - **UpdateResult.cs**, **PackageChange.cs**, **UpdateProblem.cs**: What `PackageUpdater.Run`, `Updater.Update` and `ToolUpdater.Update` return, so a caller such as Lode does not have to read the log to know the outcome
-  - `Changes`: each version written, as a `Version`, `VersionOverride`, `Tool` or `Migration`. A migration is one change, with its `Alternative` and the csproj `Projects` whose references were renamed
+  - `Changes`: each version written, as a `Version`, `VersionOverride`, `Tool` or `Migration`. A migration is one change, with its `Alternative` and the csproj `Projects` whose references were renamed. `Published` is when the version moved to (the alternative's, for a migration) was published, from the metadata the update already has
   - `Problems`: each thing skipped or failed at. `IsFailure` (and so `Succeeded`) matches what is logged as an error: `Failed` (an exception, caught per solution or manifest) and `NotCentralPackages`. The rest are logged as warnings
   - A change is added only once its file is saved, so a file that throws part way leaves out what was not written. Keep each log call that reports a change or problem paired with adding it to the result
+
+- **Preview and Apply** (`PackageUpdater.Preview`, `PackageUpdater.Apply`, **UpdatePlan.cs**): for a caller such as Lode to show what an update would change, then make only what a person picks
+  - Both go through the same `Run` as an update, with an `UpdatePlan` threaded down to `Updater.Update` and `ToolUpdater.Update`. `UpdatePlan.Latest` is what `Run` passes, so an update is unchanged
+  - `UpdatePlan.Preview` (`Writes` false) finds every change as `Run` would and adds it to the result, but never saves a props, csproj or manifest, and never builds. A migration still lists the csproj `Projects` it would rename
+  - `UpdatePlan.Picked(changes)` makes only the changes given. `Updater.GetTarget` stands in for `GetLatestVersion` wherever a version to move to is looked up (central versions, VersionOverrides, tools, and their prefetches): with a plan of picked changes it gives the picked change's `To`, found by kind, file, package and `From` matching the version the file has now (`UpdatePlan.Find`), or null for a package not picked, which is then left as it is. `GetAlternativeTarget` does the same for a migration's alternative, and `UpdatePlan.Allows` keeps the deprecation check to packages whose migration was picked
+  - A package not picked is still checked for vulnerabilities at its current version, as one `Run` finds nothing newer for is
+  - `GetTarget` gives a `FoundVersion`: the metadata and the source it was found in. Each change's `MinPublishAge` is `ConfiguredSources.MinPublishAge(package, source)`: the source's minimum, zero when the package is exempt, null when nuget.config sets neither. Lode uses it to leave the ticks to nuget.config where it sets a minimum publish age, and applies its own only where it sets none
+  - A picked version is looked up per source (`FindPickedVersion`) and taken only from one where it has reached that source's minimum publish age, so a nuget.config changed since the preview still holds it back
   - NuGet.Protocol's own logging (`NuGetLogger`) goes only to the logger, never into the result
 
 - **ToolManifest.cs**: Parses a `dotnet-tools.json` manifest with `Utf8JsonReader`, capturing the byte range of each version value. Updates are spliced into the original bytes from the end of the file, so formatting is preserved exactly rather than being re-serialized
@@ -266,7 +274,7 @@ Package WindowsAzure.Storage is deprecated with alternative Azure.Storage.Common
 - Respects the NuGet 8.0 [minimum package publish age](https://learn.microsoft.com/nuget/consume-packages/minimum-package-publish-age): the `minPublishAgeHours` attribute on a `packageSources` entry in nuget.config (set via `dotnet nuget add/update source --min-publish-age-hours`). Versions published more recently than that are skipped for that source
   - NuGet.Configuration reads the attribute onto `PackageSource.MinPublishAge` (zero when not set). A value that is not whole hours throws `NuGetConfigurationException` when settings load, which fails the solution or tool manifest as restore would. Do not parse the attribute by hand
   - `minPublishAgeExceptions` (read via `MinPublishAgeExceptions.GetMinPublishAgeExceptions`) exempts matching packages on every source. `PackageSourceReader.ReadConfigured` returns a `ConfiguredSources`, whose `For(package)` gives the sources to look a package up in: clones with no minimum age when the package is exempt. Internal callers look packages up via `For`, not the raw list
-  - Under a nonzero minimum age, a version with no publish date is skipped (NuGet errors instead). See `Updater.CooldownSkipReason`
+  - Under a nonzero minimum age, a version with no publish date is skipped (NuGet errors instead). See `Updater.MinPublishAgeSkipReason`
 - Lookups are cached in `LookupCache` for the life of the `SourceCacheContext`, so each `PackageUpdater.Run` (which makes its own) sees newly published versions, and a long lived caller such as Lode does not get stale results. Within that, they are kept apart per set of sources (each source's url and `MinPublishAge`), since solutions under one directory can each have their own nuget.config. Never cache lookups in a static keyed only by package and version
   - Each entry is the lookup task itself, shared via `SharedLookup.GetOrStart`, so a lookup still in progress is awaited rather than made again. A failed lookup is removed, so a later call tries again
 - Lookups are made ahead of time via `Prefetch`: before the loops over central packages, VersionOverrides (across every csproj) and tools, a bounded `Parallel.ForEachAsync` (`Prefetch.MaxConcurrentLookups`) starts each item's lookups, so their requests overlap. The loops are unchanged and go through the items in order, awaiting the shared lookups, so edits, migrations, logged changes, the result and progress stay in the same order as without it
@@ -291,7 +299,8 @@ src/
 │   └── Logging.cs          # Serilog console/file setup, bridged to an ILogger for the lib
 ├── PackageUpdateLib/       # Library package with all update logic. Logs only via a passed in
 │   │                       # Microsoft.Extensions.Logging ILogger (no Serilog reference)
-│   ├── PackageUpdater.cs   # Public orchestration entry point (Run)
+│   ├── PackageUpdater.cs   # Public orchestration entry point (Run, Preview, Apply)
+│   ├── UpdatePlan.cs       # What a run writes: every latest version, nothing (a preview), or only picked changes
 │   ├── UpdateResult.cs     # What Run returns: the changes written and the problems met
 │   ├── UpdateProgress.cs   # What Run reports as it goes
 │   ├── NuGetLogger.cs      # Forwards NuGet.Protocol logging to that ILogger

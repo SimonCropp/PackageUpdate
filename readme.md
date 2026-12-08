@@ -152,6 +152,23 @@ packageupdate C:\Code\MyRepo\.claude\worktrees\my-feature
 ```
 
 
+## Preview and apply
+
+A caller of PackageUpdateLib can show what an update would change before making any of it, and make only what is picked:
+
+ * `PackageUpdater.Preview` finds what `PackageUpdater.Run` would change, writing nothing. It takes the same directory, package filter, progress, logger and `alwaysSkipForks`, and returns an `UpdateResult` whose changes have not been written. Each change's `Published` is when the version it moves to was published, as its source says, and its `MinPublishAge` the [minimum publish age](#minimum-package-publication-age) nuget.config held that version to: the `minPublishAgeHours` of the source it was found in, zero where the package is exempt via `minPublishAgeExceptions`, and null where nuget.config sets neither. So a caller can hold back a version that hasn't reached a minimum publish age of its own where nuget.config sets none, and leave nuget.config to decide where it does.
+ * `PackageUpdater.Apply` makes the changes passed to it, as `Preview` returned them, each to the version `Preview` found, even where a newer one has been published since. A package or tool is changed only where one of them is of the same kind, in the same file, from the version it is at now, so one changed by hand since the preview is left as it is. So is one whose version hasn't reached its source's minimum publish age, where nuget.config has changed since the preview. The rest are left alone, though still checked for vulnerabilities. With `build`, each solution whose packages changed is built.
+
+```cs
+var preview = await PackageUpdater.Preview(directory);
+var picked = preview.Changes
+    .Where(_ => _.MinPublishAge != null ||
+                _.Published < DateTimeOffset.UtcNow.AddDays(-7))
+    .ToList();
+var result = await PackageUpdater.Apply(directory, picked);
+```
+
+
 ## Add to Windows Explorer
 
 Use [context-menu.reg](/src/context-menu.reg) to add PackageUpdate to the Windows Explorer context menu.
@@ -193,13 +210,13 @@ To use authenticated feed, add the [packageSourceCredentials](https://docs.micro
 
 ## Minimum package publication age
 
-Sources can define a cooldown via the `minPublishAgeHours` attribute in `nuget.config`. Versions published more recently than that are not selected from that source. If no newer version is old enough, the package stays at its current version.
+Sources can define a minimum publish age via the `minPublishAgeHours` attribute in `nuget.config`. Versions published more recently than that are not selected from that source. If no newer version is old enough, the package stays at its current version.
 
 This follows the NuGet [minimum package publish age](https://learn.microsoft.com/nuget/consume-packages/minimum-package-publish-age) feature (NuGet 8.0, .NET SDK 11.0.100), and the settings are read with NuGet's own configuration API:
 
  * The value must be a whole number of hours. Any other value fails the solution, the same as restore.
- * Each source is judged on its own: a version old enough on any one source can be selected. Use [Package Source Mapping](#package-source-mapping) to stop a source with no cooldown supplying a package that should only come from one with a cooldown.
- * A version with no publish date is not selected from a source with a cooldown, since its age cannot be checked. NuGet reports an error in this case. PackageUpdate skips that version and logs why.
+ * Each source is judged on its own: a version old enough on any one source can be selected. Use [Package Source Mapping](#package-source-mapping) to stop a source with no minimum publish age supplying a package that should only come from one with a minimum publish age.
+ * A version with no publish date is not selected from a source with a minimum publish age, since its age cannot be checked. NuGet reports an error in this case. PackageUpdate skips that version and logs why.
 
 ```xml
 <packageSources>
@@ -213,7 +230,7 @@ This can be set via the CLI (.NET 11 SDK):
 dotnet nuget update source nuget.org --min-publish-age-hours 24
 ```
 
-Packages can be exempted from the cooldown, on every source, with `minPublishAgeExceptions`. Patterns use the [Package Source Mapping pattern syntax](https://learn.microsoft.com/nuget/consume-packages/package-source-mapping#package-pattern-syntax) and are case-insensitive. The closest `nuget.config` that has the section replaces any inherited list, so an empty section removes inherited exceptions.
+Packages can be exempted from the minimum publish age, on every source, with `minPublishAgeExceptions`. Patterns use the [Package Source Mapping pattern syntax](https://learn.microsoft.com/nuget/consume-packages/package-source-mapping#package-pattern-syntax) and are case-insensitive. The closest `nuget.config` that has the section replaces any inherited list, so an empty section removes inherited exceptions.
 
 ```xml
 <minPublishAgeExceptions>
@@ -242,7 +259,7 @@ When `nuget.config` has a [`packageSourceMapping`](https://learn.microsoft.com/n
 </packageSourceMapping>
 ```
 
-Here `Contoso.*` packages come only from `contoso`, with no cooldown. Every other package comes only from nuget.org, so it waits 72 hours even if `contoso` has a newer version.
+Here `Contoso.*` packages come only from `contoso`, with no minimum publish age. Every other package comes only from nuget.org, so it waits 72 hours even if `contoso` has a newer version.
 
 A package or tool that is mapped to no source is not updated, and is reported as a warning, since restore cannot find it either.
 
