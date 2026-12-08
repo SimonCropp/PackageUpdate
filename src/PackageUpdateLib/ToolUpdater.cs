@@ -17,7 +17,7 @@ public static class ToolUpdater
         ILogger? logger = null)
     {
         var result = new UpdateResult();
-        await Update(cache, manifestPath, packageName, packageStarted, logger ?? NullLogger.Instance, result);
+        await Update(cache, manifestPath, packageName, packageStarted, logger ?? NullLogger.Instance, UpdatePlan.Latest, result);
         return result;
     }
 
@@ -27,6 +27,7 @@ public static class ToolUpdater
         string? packageName,
         Action<string, int, int>? packageStarted,
         ILogger logger,
+        UpdatePlan plan,
         UpdateResult result)
     {
         var bytes = await File.ReadAllBytesAsync(manifestPath);
@@ -74,11 +75,11 @@ public static class ToolUpdater
         // requests overlap rather than each waiting on the last
         await using var prefetch = Prefetch.Start(
             candidates,
-            _ => PrefetchTool(_, sources, cache, logger));
+            _ => PrefetchTool(_, manifestPath, sources, plan, cache, logger));
 
         var updates = new List<(ToolEntry Tool, NuGetVersion Version)>();
 
-        // Added to the result once the file is written
+        // Added to the result once the file is written, or straight away for a preview
         var changes = new List<PackageChange>();
 
         var toolNumber = 0;
@@ -97,19 +98,22 @@ public static class ToolUpdater
                 continue;
             }
 
-            var latestMetadata = await Updater.GetLatestVersion(
+            var target = await Updater.GetTarget(
+                plan,
+                PackageChangeKind.Tool,
+                manifestPath,
                 tool.Package,
                 currentVersion,
                 sources.For(tool.Package),
                 cache,
                 logger);
 
-            if (latestMetadata == null)
+            if (target == null)
             {
                 continue;
             }
 
-            var latestVersion = latestMetadata.Identity.Version;
+            var latestVersion = target.Version;
 
             if (latestVersion <= currentVersion)
             {
@@ -118,7 +122,12 @@ public static class ToolUpdater
 
             updates.Add((tool, latestVersion));
             logger.LogInformation("Updated tool {Package}: {NuGetVersion} -> {LatestVersion}", tool.Package, currentVersion, latestVersion);
-            changes.Add(new(PackageChangeKind.Tool, manifestPath, tool.Package, currentVersion, latestVersion));
+            changes.Add(
+                new(PackageChangeKind.Tool, manifestPath, tool.Package, currentVersion, latestVersion)
+                {
+                    Published = target.Metadata.Published,
+                    MinPublishAge = sources.MinPublishAge(tool.Package, target.Source)
+                });
         }
 
         if (updates.Count == 0)
@@ -126,7 +135,11 @@ public static class ToolUpdater
             return;
         }
 
-        await File.WriteAllBytesAsync(manifestPath, ToolManifest.ApplyUpdates(bytes, updates));
+        if (plan.Writes)
+        {
+            await File.WriteAllBytesAsync(manifestPath, ToolManifest.ApplyUpdates(bytes, updates));
+        }
+
         foreach (var change in changes)
         {
             result.Add(change);
@@ -134,7 +147,7 @@ public static class ToolUpdater
     }
 
     // The lookup the loop in Update makes for a tool
-    static Task PrefetchTool(ToolEntry tool, ConfiguredSources sources, SourceCacheContext cache, ILogger logger)
+    static Task PrefetchTool(ToolEntry tool, string manifestPath, ConfiguredSources sources, UpdatePlan plan, SourceCacheContext cache, ILogger logger)
     {
         if (!NuGetVersion.TryParse(tool.Version, out var currentVersion) ||
             sources.IsUnmapped(tool.Package))
@@ -142,6 +155,6 @@ public static class ToolUpdater
             return Task.CompletedTask;
         }
 
-        return Updater.GetLatestVersion(tool.Package, currentVersion, sources.For(tool.Package), cache, logger);
+        return Updater.GetTarget(plan, PackageChangeKind.Tool, manifestPath, tool.Package, currentVersion, sources.For(tool.Package), cache, logger);
     }
 }

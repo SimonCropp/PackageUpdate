@@ -40,9 +40,50 @@ public static class PackageUpdater
     /// What was changed, and what was skipped or failed. A solution or tool manifest that throws is
     /// in <see cref="UpdateResult.Problems"/> rather than thrown, and the rest are still worked on.
     /// </returns>
-    public static async Task<UpdateResult> Run(string directory, string? package, bool build, IProgress<UpdateProgress>? progress, ILogger? logger, bool alwaysSkipForks)
+    public static Task<UpdateResult> Run(string directory, string? package, bool build, IProgress<UpdateProgress>? progress, ILogger? logger, bool alwaysSkipForks) =>
+        Run(directory, package, build, progress, logger, alwaysSkipForks, UpdatePlan.Latest);
+
+    /// <summary>
+    /// Finds what <see cref="Run(string, string?, bool, IProgress{UpdateProgress}?, ILogger?, bool)"/>
+    /// would change, writing nothing, for a person to pick from before <see cref="Apply"/> makes the
+    /// changes picked. Each change says when the version it moves to was published.
+    /// </summary>
+    /// <param name="directory">Searched recursively for solutions and dotnet-tools.json files.</param>
+    /// <param name="package">Only this package or tool is looked at, matched case-insensitively. Every one when null.</param>
+    /// <param name="progress">Told each file, and each package or tool in it, as work on it starts. Nothing is reported when null.</param>
+    /// <param name="logger">Told what would be updated, what is skipped, and what fails. Nothing is logged when null.</param>
+    /// <param name="alwaysSkipForks">As for <see cref="Run(string, string?, bool, IProgress{UpdateProgress}?, ILogger?, bool)"/>.</param>
+    /// <returns>
+    /// What would be changed, though none of it is written, and what would be skipped or fail. A
+    /// vulnerability is of the version a package would be left at, with every change made.
+    /// </returns>
+    public static Task<UpdateResult> Preview(string directory, string? package = null, IProgress<UpdateProgress>? progress = null, ILogger? logger = null, bool alwaysSkipForks = false) =>
+        Run(directory, package, false, progress, logger, alwaysSkipForks, UpdatePlan.Preview);
+
+    /// <summary>
+    /// Makes the changes picked from what <see cref="Preview"/> found, each to the version it found,
+    /// even where a newer one has been published since. A package or tool is changed only where one
+    /// of <paramref name="changes"/> is of the same kind, in the same file, from the version it is at
+    /// now; the rest are left as they are, though still checked for vulnerabilities.
+    /// </summary>
+    /// <param name="directory">The directory given to <see cref="Preview"/>.</param>
+    /// <param name="changes">The changes to make, as <see cref="Preview"/> returned them.</param>
+    /// <param name="build">Builds each solution after its packages are updated, when any of them changed.</param>
+    /// <param name="progress">Told each file, and each package or tool in it, as work on it starts. Nothing is reported when null.</param>
+    /// <param name="logger">Told what is updated, skipped, or fails. Nothing is logged when null.</param>
+    /// <param name="alwaysSkipForks">As given to <see cref="Preview"/>.</param>
+    /// <returns>What was changed, and what was skipped or failed.</returns>
+    public static Task<UpdateResult> Apply(string directory, IReadOnlyCollection<PackageChange> changes, bool build = false, IProgress<UpdateProgress>? progress = null, ILogger? logger = null, bool alwaysSkipForks = false) =>
+        Run(directory, null, build, progress, logger, alwaysSkipForks, UpdatePlan.Picked(changes));
+
+    static async Task<UpdateResult> Run(string directory, string? package, bool build, IProgress<UpdateProgress>? progress, ILogger? logger, bool alwaysSkipForks, UpdatePlan plan)
     {
         logger ??= NullLogger.Instance;
+        if (!plan.Writes)
+        {
+            logger.LogInformation("Preview: nothing is written");
+        }
+
         logger.LogInformation("TargetDirectory: {TargetDirectory}", directory);
         if (package != null)
         {
@@ -78,14 +119,14 @@ public static class PackageUpdater
         {
             fileNumber++;
             var packageStarted = ReportStart(progress, solution, fileNumber, fileCount);
-            await TryProcessSolution(cache, solution, package, build, directory, updatedProps, packageStarted, logger, result);
+            await TryProcessSolution(cache, solution, package, build, directory, updatedProps, packageStarted, logger, plan, result);
         }
 
         foreach (var manifest in manifests)
         {
             fileNumber++;
             var packageStarted = ReportStart(progress, manifest, fileNumber, fileCount);
-            await TryProcessToolManifest(cache, manifest, package, packageStarted, logger, result);
+            await TryProcessToolManifest(cache, manifest, package, packageStarted, logger, plan, result);
         }
 
         // Only solutions whose props file changed were built, so otherwise no build server was started
@@ -134,11 +175,11 @@ public static class PackageUpdater
             progress.Report(new(file, fileNumber, fileCount, package, packageNumber, packageCount));
     }
 
-    static async Task TryProcessSolution(SourceCacheContext cache, string solution, string? package, bool build, string targetDirectory, Dictionary<string, bool> updatedProps, Action<string, int, int>? packageStarted, ILogger logger, UpdateResult result)
+    static async Task TryProcessSolution(SourceCacheContext cache, string solution, string? package, bool build, string targetDirectory, Dictionary<string, bool> updatedProps, Action<string, int, int>? packageStarted, ILogger logger, UpdatePlan plan, UpdateResult result)
     {
         try
         {
-            await ProcessSolution(cache, solution, package, build, targetDirectory, updatedProps, packageStarted, logger, result);
+            await ProcessSolution(cache, solution, package, build, targetDirectory, updatedProps, packageStarted, logger, plan, result);
         }
         catch (Exception e)
         {
@@ -157,11 +198,11 @@ public static class PackageUpdater
         }
     }
 
-    static async Task TryProcessToolManifest(SourceCacheContext cache, string manifest, string? package, Action<string, int, int>? packageStarted, ILogger logger, UpdateResult result)
+    static async Task TryProcessToolManifest(SourceCacheContext cache, string manifest, string? package, Action<string, int, int>? packageStarted, ILogger logger, UpdatePlan plan, UpdateResult result)
     {
         try
         {
-            await ProcessToolManifest(cache, manifest, package, packageStarted, logger, result);
+            await ProcessToolManifest(cache, manifest, package, packageStarted, logger, plan, result);
         }
         catch (Exception e)
         {
@@ -180,7 +221,7 @@ public static class PackageUpdater
         }
     }
 
-    static async Task ProcessToolManifest(SourceCacheContext cache, string manifest, string? package, Action<string, int, int>? packageStarted, ILogger logger, UpdateResult result)
+    static async Task ProcessToolManifest(SourceCacheContext cache, string manifest, string? package, Action<string, int, int>? packageStarted, ILogger logger, UpdatePlan plan, UpdateResult result)
     {
         if (Excluder.ShouldExclude(manifest))
         {
@@ -191,11 +232,11 @@ public static class PackageUpdater
         logger.LogInformation("  {Manifest}", manifest);
 
         var stopwatch = Stopwatch.StartNew();
-        await ToolUpdater.Update(cache, manifest, package, packageStarted, logger, result);
+        await ToolUpdater.Update(cache, manifest, package, packageStarted, logger, plan, result);
         logger.LogInformation("    Updated in {Elapsed}", Formatter.FormatElapsed(stopwatch.Elapsed));
     }
 
-    static async Task ProcessSolution(SourceCacheContext cache, string solution, string? package, bool build, string targetDirectory, Dictionary<string, bool> updatedProps, Action<string, int, int>? packageStarted, ILogger logger, UpdateResult result)
+    static async Task ProcessSolution(SourceCacheContext cache, string solution, string? package, bool build, string targetDirectory, Dictionary<string, bool> updatedProps, Action<string, int, int>? packageStarted, ILogger logger, UpdatePlan plan, UpdateResult result)
     {
         if (Excluder.ShouldExclude(solution))
         {
@@ -223,7 +264,7 @@ public static class PackageUpdater
             var changeCount = result.Changes.Count;
             try
             {
-                await Updater.Update(cache, propsLocation, package, packageStarted, logger, result);
+                await Updater.Update(cache, propsLocation, package, packageStarted, logger, plan, result);
             }
             finally
             {

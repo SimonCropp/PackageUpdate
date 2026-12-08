@@ -21,6 +21,21 @@ public record PackageChange(
     /// renamed to <see cref="Alternative"/>. Otherwise empty.
     /// </summary>
     public IReadOnlyList<string> Projects { get; init; } = [];
+
+    /// <summary>
+    /// When <see cref="To"/> was published, as its source says: of <see cref="Alternative"/>, for a
+    /// <see cref="PackageChangeKind.Migration"/>. Null when the source does not say.
+    /// </summary>
+    public DateTimeOffset? Published { get; init; }
+
+    /// <summary>
+    /// The <see href="https://learn.microsoft.com/nuget/consume-packages/minimum-package-publish-age">minimum publish age</see>
+    /// nuget.config held <see cref="To"/> to: the minPublishAgeHours of the source it was found in,
+    /// or zero where the package is exempt via minPublishAgeExceptions. Null where nuget.config sets
+    /// neither, so nothing held it back, and a caller of <see cref="PackageUpdater.Preview"/> can
+    /// hold back one that hasn't reached a minimum publish age of its own.
+    /// </summary>
+    public TimeSpan? MinPublishAge { get; init; }
 }
 
 public enum PackageChangeKind
