@@ -156,16 +156,22 @@ packageupdate C:\Code\MyRepo\.claude\worktrees\my-feature
 
 A caller of PackageUpdateLib can show what an update would change before making any of it, and make only what is picked:
 
- * `PackageUpdater.Preview` finds what `PackageUpdater.Run` would change, writing nothing. It takes the same directory, package filter, progress, logger and `alwaysSkipForks`, and returns an `UpdateResult` whose changes have not been written. Each change's `Published` is when the version it moves to was published, as its source says, and its `MinPublishAge` the [minimum publish age](#minimum-package-publication-age) nuget.config held that version to: the `minPublishAgeHours` of the source it was found in, zero where the package is exempt via `minPublishAgeExceptions`, and null where nuget.config sets neither. So a caller can hold back a version that hasn't reached a minimum publish age of its own where nuget.config sets none, and leave nuget.config to decide where it does.
- * `PackageUpdater.Apply` makes the changes passed to it, as `Preview` returned them, each to the version `Preview` found, even where a newer one has been published since. A package or tool is changed only where one of them is of the same kind, in the same file, from the version it is at now, so one changed by hand since the preview is left as it is. So is one whose version hasn't reached its source's minimum publish age, where nuget.config has changed since the preview. The rest are left alone, though still checked for vulnerabilities. With `build`, each solution whose packages changed is built.
+ * `PackageUpdater.Preview` finds what `PackageUpdater.Run` would change, writing nothing. It takes the same directory, package filter, progress, logger and `alwaysSkipForks`, and returns an `UpdateResult` whose changes have not been written. Each change's `Published` is when the version it moves to was published, as its source says, and its `MinPublishAge` the [minimum publish age](#minimum-package-publication-age) nuget.config held that version to: the `minPublishAgeHours` of the source it was found in, zero where the package is exempt via `minPublishAgeExceptions`, and null where nuget.config sets neither. So a caller can hold back a version that hasn't reached a minimum publish age of its own where nuget.config sets none.
+ * Where nuget.config's minimum publish age holds back a version newer than `Run` would move to, from every source that has it, `Preview` offers that version instead, so a person can pick it knowingly. Its `MinPublishAge` is the `minPublishAgeHours` of the first source that has it, which its `Published` hasn't reached, or is unknown. A caller holds it back by starting it unpicked. One older that has reached it, which `Run` would move to, is not offered as well.
+ * `PackageUpdater.Apply` makes the changes passed to it, as `Preview` returned them, each to the version `Preview` found, even where a newer one has been published since, and even where a source's minimum publish age holds it back, as it was picked. A package or tool is changed only where one of them is of the same kind, in the same file, from the version it is at now, so one changed by hand since the preview is left as it is. The rest are left alone, though still checked for vulnerabilities. With `build`, each solution whose packages changed is built.
 
 ```cs
 var preview = await PackageUpdater.Preview(directory);
+// nuget.config's minimum publish age where it sets one, otherwise 7 days
 var picked = preview.Changes
-    .Where(_ => _.MinPublishAge != null ||
-                _.Published < DateTimeOffset.UtcNow.AddDays(-7))
+    .Where(_ => HasReached(_, _.MinPublishAge ?? TimeSpan.FromDays(7)))
     .ToList();
 var result = await PackageUpdater.Apply(directory, picked);
+
+// Unknown publish dates never have
+static bool HasReached(PackageChange change, TimeSpan age) =>
+    age <= TimeSpan.Zero ||
+    DateTimeOffset.UtcNow - change.Published >= age;
 ```
 
 
@@ -210,7 +216,7 @@ To use authenticated feed, add the [packageSourceCredentials](https://docs.micro
 
 ## Minimum package publication age
 
-Sources can define a minimum publish age via the `minPublishAgeHours` attribute in `nuget.config`. Versions published more recently than that are not selected from that source. If no newer version is old enough, the package stays at its current version.
+Sources can define a minimum publish age via the `minPublishAgeHours` attribute in `nuget.config`. Versions published more recently than that are not selected from that source. If no newer version is old enough, the package stays at its current version. [Preview](#preview-and-apply) offers such a version all the same, for a person to pick knowingly.
 
 This follows the NuGet [minimum package publish age](https://learn.microsoft.com/nuget/consume-packages/minimum-package-publish-age) feature (NuGet 8.0, .NET SDK 11.0.100), and the settings are read with NuGet's own configuration API:
 

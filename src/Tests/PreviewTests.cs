@@ -113,15 +113,66 @@ public class PreviewTests
             .IsEquivalentTo(["Alpha 2.0.0: 72", "Beta 1.1.0: ", "Gamma 1.5.0: 0", "Delta.Tool 3.0.0: 72"], CollectionOrdering.Matching);
     }
 
-    // The preview is made with nothing held back, then nuget.config holds versions to 72 hours, so
-    // Apply leaves Beta, whose 1.1.0 is a day old, and makes the rest.
+    // The feed holds versions to 72 hours. Beta's 1.1.0, a day old, is held back, and so is Alpha's
+    // 2.1.0, two days old, though Run would move Alpha to 2.0.0, 10 days old. Preview offers the
+    // newest of each all the same, saying the age each hasn't reached, as Run moves to neither.
     [Test]
-    public async Task Apply_LeavesAVersionThatHasNotReachedTheMinimumPublishAge()
+    public async Task Preview_OffersAVersionTheMinimumPublishAgeHoldsBack()
+    {
+        using var directory = new TempDirectory();
+        var files = await Write(directory);
+        LocalFeed.WritePackage(Path.Combine(directory, "feed"), "Alpha", "2.1.0", now.AddDays(-2));
+        await HoldTo72Hours(directory);
+
+        var preview = await PackageUpdater.Preview(directory);
+        var run = await PackageUpdater.Run(directory, null, false);
+
+        await Assert.That(preview.Problems).IsEmpty();
+        await Assert.That(preview.Changes.Select(_ => $"{_.Package} {_.To}: {_.MinPublishAge?.TotalHours}, {(int) Math.Round((now - _.Published!.Value.UtcDateTime).TotalDays)} days old"))
+            .IsEquivalentTo(["Alpha 2.1.0: 72, 2 days old", "Beta 1.1.0: 72, 1 days old", "Gamma 1.5.0: 72, 20 days old", "Delta.Tool 3.0.0: 72, 5 days old"], CollectionOrdering.Matching);
+        await Assert.That(run.Changes.Select(_ => $"{_.Package} {_.To}"))
+            .IsEquivalentTo(["Alpha 2.0.0", "Gamma 1.5.0", "Delta.Tool 3.0.0"], CollectionOrdering.Matching);
+        await Assert.That(await File.ReadAllTextAsync(files.Props)).Contains("""<PackageVersion Include="Beta" Version="1.0.0" />""");
+    }
+
+    // Beta's 1.1.0, a day old, previewed under the 72 hours the feed holds versions to, is picked, so
+    // Apply moves to it.
+    [Test]
+    public async Task Apply_MakesAPickedVersionTheMinimumPublishAgeHoldsBack()
+    {
+        using var directory = new TempDirectory();
+        var files = await Write(directory);
+        await HoldTo72Hours(directory);
+        var preview = await PackageUpdater.Preview(directory);
+
+        var result = await PackageUpdater.Apply(directory, preview.Changes.Where(_ => _.Package == "Beta").ToList());
+
+        await Assert.That(result.Problems).IsEmpty();
+        await Assert.That(result.Changes.Select(_ => $"{_.Package} {_.To}: {_.MinPublishAge?.TotalHours}"))
+            .IsEquivalentTo(["Beta 1.1.0: 72"], CollectionOrdering.Matching);
+        await Assert.That(await File.ReadAllTextAsync(files.Props)).Contains("""<PackageVersion Include="Beta" Version="1.1.0" />""");
+    }
+
+    // The preview is made with nothing held back, then nuget.config holds versions to 72 hours, but
+    // Apply still moves Beta to its 1.1.0, a day old, as it was picked.
+    [Test]
+    public async Task Apply_MakesAPickedVersionHeldBackSinceThePreview()
     {
         using var directory = new TempDirectory();
         var files = await Write(directory);
         var preview = await PackageUpdater.Preview(directory);
-        await File.WriteAllTextAsync(
+        await HoldTo72Hours(directory);
+
+        var result = await PackageUpdater.Apply(directory, preview.Changes);
+
+        await Assert.That(result.Changes.Select(_ => _.Package))
+            .IsEquivalentTo(["Alpha", "Beta", "Gamma", "Delta.Tool"], CollectionOrdering.Matching);
+        await Assert.That(await File.ReadAllTextAsync(files.Props)).Contains("""<PackageVersion Include="Beta" Version="1.1.0" />""");
+    }
+
+    // The feed Write makes, held to 72 hours.
+    static Task HoldTo72Hours(string directory) =>
+        File.WriteAllTextAsync(
             Path.Combine(directory, "nuget.config"),
             $"""
              <?xml version="1.0" encoding="utf-8"?>
@@ -132,13 +183,6 @@ public class PreviewTests
                </packageSources>
              </configuration>
              """);
-
-        var result = await PackageUpdater.Apply(directory, preview.Changes);
-
-        await Assert.That(result.Changes.Select(_ => _.Package))
-            .IsEquivalentTo(["Alpha", "Gamma", "Delta.Tool"], CollectionOrdering.Matching);
-        await Assert.That(await File.ReadAllTextAsync(files.Props)).Contains("""<PackageVersion Include="Beta" Version="1.0.0" />""");
-    }
 
     // Nothing picked, nothing written.
     [Test]

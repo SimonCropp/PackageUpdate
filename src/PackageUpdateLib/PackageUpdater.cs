@@ -46,7 +46,10 @@ public static class PackageUpdater
     /// <summary>
     /// Finds what <see cref="Run(string, string?, bool, IProgress{UpdateProgress}?, ILogger?, bool)"/>
     /// would change, writing nothing, for a person to pick from before <see cref="Apply"/> makes the
-    /// changes picked. Each change says when the version it moves to was published.
+    /// changes picked. Each change says when the version it moves to was published. Where a source's
+    /// minimum publish age holds back a version newer than Run would move to, from every source that
+    /// has it, that version is offered instead, its <see cref="PackageChange.MinPublishAge"/> the age
+    /// it hasn't reached, so a person can pick it knowingly, or leave it.
     /// </summary>
     /// <param name="directory">Searched recursively for solutions and dotnet-tools.json files.</param>
     /// <param name="package">Only this package or tool is looked at, matched case-insensitively. Every one when null.</param>
@@ -62,8 +65,9 @@ public static class PackageUpdater
 
     /// <summary>
     /// Makes the changes picked from what <see cref="Preview"/> found, each to the version it found,
-    /// even where a newer one has been published since. A package or tool is changed only where one
-    /// of <paramref name="changes"/> is of the same kind, in the same file, from the version it is at
+    /// even where a newer one has been published since, and even where a source's minimum publish age
+    /// holds it back, as it was picked. A package or tool is changed only where one of
+    /// <paramref name="changes"/> is of the same kind, in the same file, from the version it is at
     /// now; the rest are left as they are, though still checked for vulnerabilities.
     /// </summary>
     /// <param name="directory">The directory given to <see cref="Preview"/>.</param>

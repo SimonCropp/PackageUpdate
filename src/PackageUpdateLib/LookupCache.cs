@@ -16,6 +16,12 @@ class LookupCache
     /// <summary>The latest version to move to from a current version, and the source it was found in.</summary>
     public ConcurrentDictionary<(string Package, NuGetVersion CurrentVersion), Lazy<Task<FoundVersion?>>> Latest { get; } = new(PackageCacheKeyComparer.Instance);
 
+    /// <summary>
+    /// The newest version newer than a current version, whatever its age, and the first source it
+    /// was found in.
+    /// </summary>
+    public ConcurrentDictionary<(string Package, NuGetVersion CurrentVersion), Lazy<Task<FoundVersion?>>> Newest { get; } = new(PackageCacheKeyComparer.Instance);
+
     public static LookupCache For(SourceCacheContext context, List<PackageSource> sources)
     {
         var bySources = caches.GetValue(context, _ => new(StringComparer.Ordinal));

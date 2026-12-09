@@ -345,8 +345,8 @@
 
     /// <summary>
     /// The version to move a package or tool to from the version it is at, and the source it was
-    /// found in: its latest, or, where only picked changes are made, the version picked for it, null
-    /// when none was.
+    /// found in: its latest, or for a preview, a newer one a source's minimum publish age holds back,
+    /// or, where only picked changes are made, the version picked for it, null when none was.
     /// </summary>
     internal static Task<FoundVersion?> GetTarget(
         UpdatePlan plan,
@@ -360,7 +360,7 @@
     {
         if (!plan.IsPicked)
         {
-            return GetLatest(package, currentVersion, sources, cache, logger);
+            return GetOffered(plan, package, currentVersion, sources, cache, logger);
         }
 
         var picked = plan.Find(kind, file, package, currentVersion);
@@ -372,8 +372,9 @@
         return FindPickedVersion(package, picked.To, sources, cache, logger);
     }
 
-    // The version a deprecated package migrates to: the latest of its alternative, or, where only
-    // picked changes are made, the version picked, so long as the alternative is still the one picked
+    // The version a deprecated package migrates to: the latest of its alternative, or for a preview,
+    // a newer one a source's minimum publish age holds back, or, where only picked changes are made,
+    // the version picked, so long as the alternative is still the one picked
     static Task<FoundVersion?> GetAlternativeTarget(
         UpdatePlan plan,
         string file,
@@ -387,7 +388,7 @@
         var alternativeSources = sources.For(alternative);
         if (!plan.IsPicked)
         {
-            return GetLatest(alternative, anyVersion, alternativeSources, cache, logger);
+            return GetOffered(plan, alternative, anyVersion, alternativeSources, cache, logger);
         }
 
         var picked = plan.Find(PackageChangeKind.Migration, file, package, currentVersion);
@@ -400,9 +401,9 @@
         return FindPickedVersion(alternative, picked.To, alternativeSources, cache, logger);
     }
 
-    // The version picked, from the first source that has it and in which it has reached the source's
-    // minimum publish age. One that hasn't in any, from a nuget.config changed since the preview say,
-    // is not moved to
+    // The version picked, from the first source that has it in which it has reached the source's
+    // minimum publish age. One that hasn't in any, as a preview offers, or from a nuget.config changed
+    // since the preview, is still moved to, from the first source that has it, as it was picked
     static async Task<FoundVersion?> FindPickedVersion(
         string package,
         NuGetVersion version,
@@ -410,6 +411,7 @@
         SourceCacheContext cache,
         ILogger logger)
     {
+        FoundVersion? heldBack = null;
         foreach (var source in sources)
         {
             var metadata = await GetPackageMetadata(package, version, [source], cache, logger);
@@ -418,22 +420,63 @@
                 continue;
             }
 
-            var skip = MinPublishAgeSkipReason(metadata.Published, source.MinPublishAge, DateTimeOffset.UtcNow);
-            if (skip != null)
+            if (MinPublishAgeSkipReason(metadata.Published, source.MinPublishAge, DateTimeOffset.UtcNow) == null)
             {
-                logger.LogInformation(
-                    "Skipped {Package} {Version} from {Source}: {Reason}",
-                    package,
-                    version,
-                    source.Name,
-                    skip);
-                continue;
+                return new(metadata, source);
             }
 
-            return new(metadata, source);
+            heldBack ??= new(metadata, source);
         }
 
-        return null;
+        if (heldBack != null)
+        {
+            logger.LogInformation(
+                "Picked {Package} {Version} from {Source}, though its minPublishAgeHours holds it back",
+                package,
+                version,
+                heldBack.Source.Name);
+        }
+
+        return heldBack;
+    }
+
+    // The latest version to move to from the current version, as an update moves to, or for a plan
+    // that doesn't hold back, a preview, the newest, where a source's minimum publish age holds it
+    // back from every source that has it. Then the source is the first that has it, whose
+    // minPublishAgeHours holds it back, so the change says what it was held to. With no source
+    // holding any version back, there is nothing newer to look for.
+    static async Task<FoundVersion?> GetOffered(
+        UpdatePlan plan,
+        string package,
+        NuGetVersion currentVersion,
+        List<PackageSource> sources,
+        SourceCacheContext cache,
+        ILogger logger)
+    {
+        var latestLookup = GetLatest(package, currentVersion, sources, cache, logger);
+        if (plan.HoldsBack ||
+            sources.All(_ => _.MinPublishAge <= TimeSpan.Zero))
+        {
+            return await latestLookup;
+        }
+
+        var newestLookup = LookupCache.For(cache, sources).Newest.GetOrStart(
+            (package, currentVersion),
+            () => FindLatestVersion(package, currentVersion, sources, cache, logger, holdBack: false));
+        var latest = await latestLookup;
+        var newest = await newestLookup;
+        if (newest == null ||
+            latest != null && latest.Version >= newest.Version)
+        {
+            return latest;
+        }
+
+        logger.LogInformation(
+            "Offering {Package} {Version} from {Source}, though its minPublishAgeHours holds it back",
+            package,
+            newest.Version,
+            newest.Source.Name);
+        return newest;
     }
 
     /// <summary>
@@ -461,14 +504,18 @@
         ILogger logger) =>
         LookupCache.For(cache, sources).Latest.GetOrStart(
             (package, currentVersion),
-            () => FindLatestVersion(package, currentVersion, sources, cache, logger));
+            () => FindLatestVersion(package, currentVersion, sources, cache, logger, holdBack: true));
 
+    // The latest listed version newer than the current version, and the first source it was found
+    // in. With holdBack, of those that have reached their source's minimum publish age, otherwise of
+    // all of them
     static async Task<FoundVersion?> FindLatestVersion(
         string package,
         NuGetVersion currentVersion,
         List<PackageSource> sources,
         SourceCacheContext cache,
-        ILogger logger)
+        ILogger logger,
+        bool holdBack)
     {
         FoundVersion? latest = null;
 
@@ -502,7 +549,8 @@
 
                 // Skip versions that haven't reached the source's minimum publish age
                 var skip = MinPublishAgeSkipReason(metadata.Published, source.MinPublishAge, DateTimeOffset.UtcNow);
-                if (skip != null)
+                if (holdBack &&
+                    skip != null)
                 {
                     logger.LogInformation(
                         "Skipped {Package} {Version} from {Source}: {Reason}",

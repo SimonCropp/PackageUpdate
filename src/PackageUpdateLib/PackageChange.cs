@@ -30,10 +30,12 @@ public record PackageChange(
 
     /// <summary>
     /// The <see href="https://learn.microsoft.com/nuget/consume-packages/minimum-package-publish-age">minimum publish age</see>
-    /// nuget.config held <see cref="To"/> to: the minPublishAgeHours of the source it was found in,
+    /// nuget.config holds <see cref="To"/> to: the minPublishAgeHours of the source it was found in,
     /// or zero where the package is exempt via minPublishAgeExceptions. Null where nuget.config sets
     /// neither, so nothing held it back, and a caller of <see cref="PackageUpdater.Preview"/> can
-    /// hold back one that hasn't reached a minimum publish age of its own.
+    /// hold back one that hasn't reached a minimum publish age of its own. A preview also offers a
+    /// version that hasn't reached it, where that is newer than any that has, so a caller holds back
+    /// one whose <see cref="Published"/> is younger than this, or unknown, too.
     /// </summary>
     public TimeSpan? MinPublishAge { get; init; }
 }
