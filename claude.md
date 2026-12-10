@@ -93,7 +93,7 @@ packageupdate --build
 ### Core Workflow (Program.cs)
 
 1. **Solution Discovery** (`FileSystem.FindSolutions`): Recursively scans target directory for `*.sln` and `*.slnx` files
-2. **Fork and Worktree Detection** (`ForkDetector.ShouldSkip`, `WorktreeDetector.ShouldSkip`): Skips forked repos (those with an "upstream" remote) and linked git worktrees unless explicitly targeted
+2. **Fork and Worktree Detection** (`ForkDetector.ShouldSkip`, `WorktreeDetector.ShouldSkip`): Skips forked repos (those with an "upstream" remote) and linked git worktrees unless explicitly targeted, and always when `alwaysSkipForksAndWorktrees` is passed
 3. **Solution Validation**: Checks for `Directory.Packages.props` (CPM requirement) and applies exclusion rules
 4. **Package Update** (`Updater.Update`): Updates package versions in `Directory.Packages.props`
 5. **Optional Build** (`DotnetStarter.Build`): Builds solution after update if `--build` flag is provided, only when the update of its props file (or that props file's csproj VersionOverrides and migrations) added a change to the result. A solution sharing an already updated props file builds if that update changed something. The build server is shut down only when something was built
@@ -145,9 +145,9 @@ packageupdate --build
 
 - **PackageSourceReader.cs**: Reads NuGet sources, `minPublishAgeExceptions` and `packageSourceMapping` from the NuGet.config hierarchy using NuGet settings infrastructure
 
-- **ForkDetector.cs**: Detects forked git repos by checking for an "upstream" remote in `.git/config`. Skips forks found via recursive scanning; allows forks when explicitly targeted, unless `PackageUpdater.Run` is passed `alwaysSkipForks` (for a caller such as Lode updating several directories together, where none is targeted on its own)
+- **ForkDetector.cs**: Detects forked git repos by checking for an "upstream" remote in `.git/config`. Skips forks found via recursive scanning; allows forks when explicitly targeted, unless `PackageUpdater.Run` is passed `alwaysSkipForksAndWorktrees` (for a caller such as Lode updating several directories together, where none is targeted on its own)
 
-- **WorktreeDetector.cs**: Detects linked git worktrees (a `.git` file whose `gitdir:` points into `.git/worktrees/<name>`, such as Claude Code's `.claude/worktrees`). Skips them when found via scanning, and allows them when explicitly targeted, using the same `FileSystem.IsTargeted` check as `ForkDetector`. Submodules (`.git` file pointing into `.git/modules`) are not skipped
+- **WorktreeDetector.cs**: Detects linked git worktrees (a `.git` file whose `gitdir:` points into `.git/worktrees/<name>`, such as Claude Code's `.claude/worktrees`). Skips them when found via scanning, and allows them when explicitly targeted, using the same `FileSystem.IsTargeted` check as `ForkDetector`, unless passed `alwaysSkipForksAndWorktrees` as forks are. Submodules (`.git` file pointing into `.git/modules`) are not skipped
 
 - **Excluder.cs**: Solution filtering via `PackageUpdateIgnores` environment variable (comma-separated list)
 

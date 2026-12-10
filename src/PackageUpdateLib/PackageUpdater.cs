@@ -31,17 +31,18 @@ public static class PackageUpdater
     /// <param name="build">Builds each solution after its packages are updated, when any of them changed.</param>
     /// <param name="progress">Told each file, and each package or tool in it, as work on it starts. Nothing is reported when null.</param>
     /// <param name="logger">Told what is updated, skipped, or fails. Nothing is logged when null.</param>
-    /// <param name="alwaysSkipForks">
-    /// When true, a fork is skipped even when the directory is in it. Pass it when updating several
-    /// directories together, so a fork among them is not updated as though it was targeted on its own.
-    /// When false, a fork is skipped only when found by scanning a directory above it.
+    /// <param name="alwaysSkipForksAndWorktrees">
+    /// When true, a fork or a linked git worktree is skipped even when the directory is in it. Pass it
+    /// when updating several directories together, so a fork or worktree among them is not updated as
+    /// though it was targeted on its own. When false, one is skipped only when found by scanning a
+    /// directory above it.
     /// </param>
     /// <returns>
     /// What was changed, and what was skipped or failed. A solution or tool manifest that throws is
     /// in <see cref="UpdateResult.Problems"/> rather than thrown, and the rest are still worked on.
     /// </returns>
-    public static Task<UpdateResult> Run(string directory, string? package, bool build, IProgress<UpdateProgress>? progress, ILogger? logger, bool alwaysSkipForks) =>
-        Run(directory, package, build, progress, logger, alwaysSkipForks, UpdatePlan.Latest);
+    public static Task<UpdateResult> Run(string directory, string? package, bool build, IProgress<UpdateProgress>? progress, ILogger? logger, bool alwaysSkipForksAndWorktrees) =>
+        Run(directory, package, build, progress, logger, alwaysSkipForksAndWorktrees, UpdatePlan.Latest);
 
     /// <summary>
     /// Finds what <see cref="Run(string, string?, bool, IProgress{UpdateProgress}?, ILogger?, bool)"/>
@@ -55,13 +56,13 @@ public static class PackageUpdater
     /// <param name="package">Only this package or tool is looked at, matched case-insensitively. Every one when null.</param>
     /// <param name="progress">Told each file, and each package or tool in it, as work on it starts. Nothing is reported when null.</param>
     /// <param name="logger">Told what would be updated, what is skipped, and what fails. Nothing is logged when null.</param>
-    /// <param name="alwaysSkipForks">As for <see cref="Run(string, string?, bool, IProgress{UpdateProgress}?, ILogger?, bool)"/>.</param>
+    /// <param name="alwaysSkipForksAndWorktrees">As for <see cref="Run(string, string?, bool, IProgress{UpdateProgress}?, ILogger?, bool)"/>.</param>
     /// <returns>
     /// What would be changed, though none of it is written, and what would be skipped or fail. A
     /// vulnerability is of the version a package would be left at, with every change made.
     /// </returns>
-    public static Task<UpdateResult> Preview(string directory, string? package = null, IProgress<UpdateProgress>? progress = null, ILogger? logger = null, bool alwaysSkipForks = false) =>
-        Run(directory, package, false, progress, logger, alwaysSkipForks, UpdatePlan.Preview);
+    public static Task<UpdateResult> Preview(string directory, string? package = null, IProgress<UpdateProgress>? progress = null, ILogger? logger = null, bool alwaysSkipForksAndWorktrees = false) =>
+        Run(directory, package, false, progress, logger, alwaysSkipForksAndWorktrees, UpdatePlan.Preview);
 
     /// <summary>
     /// Makes the changes picked from what <see cref="Preview"/> found, each to the version it found,
@@ -75,12 +76,12 @@ public static class PackageUpdater
     /// <param name="build">Builds each solution after its packages are updated, when any of them changed.</param>
     /// <param name="progress">Told each file, and each package or tool in it, as work on it starts. Nothing is reported when null.</param>
     /// <param name="logger">Told what is updated, skipped, or fails. Nothing is logged when null.</param>
-    /// <param name="alwaysSkipForks">As given to <see cref="Preview"/>.</param>
+    /// <param name="alwaysSkipForksAndWorktrees">As given to <see cref="Preview"/>.</param>
     /// <returns>What was changed, and what was skipped or failed.</returns>
-    public static Task<UpdateResult> Apply(string directory, IReadOnlyCollection<PackageChange> changes, bool build = false, IProgress<UpdateProgress>? progress = null, ILogger? logger = null, bool alwaysSkipForks = false) =>
-        Run(directory, null, build, progress, logger, alwaysSkipForks, UpdatePlan.Picked(changes));
+    public static Task<UpdateResult> Apply(string directory, IReadOnlyCollection<PackageChange> changes, bool build = false, IProgress<UpdateProgress>? progress = null, ILogger? logger = null, bool alwaysSkipForksAndWorktrees = false) =>
+        Run(directory, null, build, progress, logger, alwaysSkipForksAndWorktrees, UpdatePlan.Picked(changes));
 
-    static async Task<UpdateResult> Run(string directory, string? package, bool build, IProgress<UpdateProgress>? progress, ILogger? logger, bool alwaysSkipForks, UpdatePlan plan)
+    static async Task<UpdateResult> Run(string directory, string? package, bool build, IProgress<UpdateProgress>? progress, ILogger? logger, bool alwaysSkipForksAndWorktrees, UpdatePlan plan)
     {
         logger ??= NullLogger.Instance;
         if (!plan.Writes)
@@ -111,11 +112,11 @@ public static class PackageUpdater
         var result = new UpdateResult();
 
         // Found up front, so progress can say how many there are.
-        var solutions = WithoutForksOrWorktrees(directory, FileSystem.FindSolutions(directory), alwaysSkipForks, logger);
+        var solutions = WithoutForksOrWorktrees(directory, FileSystem.FindSolutions(directory), alwaysSkipForksAndWorktrees, logger);
 
         // Tool manifests are scanned independently of solutions, since `.config/dotnet-tools.json`
         // usually sits at the repository root while the solution sits in a sub directory
-        var manifests = WithoutForksOrWorktrees(directory, FileSystem.FindToolManifests(directory), alwaysSkipForks, logger);
+        var manifests = WithoutForksOrWorktrees(directory, FileSystem.FindToolManifests(directory), alwaysSkipForksAndWorktrees, logger);
 
         var fileCount = solutions.Count + manifests.Count;
         var fileNumber = 0;
@@ -143,18 +144,18 @@ public static class PackageUpdater
         return result;
     }
 
-    static List<string> WithoutForksOrWorktrees(string directory, IEnumerable<string> files, bool alwaysSkipForks, ILogger logger)
+    static List<string> WithoutForksOrWorktrees(string directory, IEnumerable<string> files, bool alwaysSkipForksAndWorktrees, ILogger logger)
     {
         var kept = new List<string>();
         foreach (var file in files)
         {
-            if (ForkDetector.ShouldSkip(directory, file, alwaysSkipForks))
+            if (ForkDetector.ShouldSkip(directory, file, alwaysSkipForksAndWorktrees))
             {
                 logger.LogInformation("  Skipping fork: {File}", file);
                 continue;
             }
 
-            if (WorktreeDetector.ShouldSkip(directory, file))
+            if (WorktreeDetector.ShouldSkip(directory, file, alwaysSkipForksAndWorktrees))
             {
                 logger.LogInformation("  Skipping worktree: {File}", file);
                 continue;

@@ -131,7 +131,7 @@ packageupdate C:\Code\MyForkedRepo
 
 This ensures forks are only updated intentionally, preventing unexpected changes to repositories you don't own.
 
-A caller of PackageUpdateLib that updates several directories together can pass `alwaysSkipForks: true` to `PackageUpdater.Run`. A fork is then skipped even when the directory is in it, since being one of several directories is not targeting it on its own.
+A caller of PackageUpdateLib that updates several directories together can pass `alwaysSkipForksAndWorktrees: true` to `PackageUpdater.Run`. A fork is then skipped even when the directory is in it, since being one of several directories is not targeting it on its own.
 
 
 ## Worktree Skipping
@@ -144,12 +144,14 @@ To update a worktree, target its directory directly:
 packageupdate C:\Code\MyRepo\.claude\worktrees\my-feature
 ```
 
+As with forks, a caller of PackageUpdateLib that passes `alwaysSkipForksAndWorktrees: true` to `PackageUpdater.Run` has a worktree skipped even when the directory is in it.
+
 
 ## Preview and apply
 
 A caller of PackageUpdateLib can show what an update would change before making any of it, and make only what is picked:
 
- * `PackageUpdater.Preview` finds what `PackageUpdater.Run` would change, writing nothing. It takes the same directory, package filter, progress, logger and `alwaysSkipForks`, and returns an `UpdateResult` whose changes have not been written. Each change's `Published` is when the version it moves to was published, as its source says, and its `MinPublishAge` the [minimum publish age](#minimum-package-publication-age) nuget.config held that version to: the `minPublishAgeHours` of the source it was found in, zero where the package is exempt via `minPublishAgeExceptions`, and null where nuget.config sets neither. So a caller can hold back a version that hasn't reached a minimum publish age of its own where nuget.config sets none.
+ * `PackageUpdater.Preview` finds what `PackageUpdater.Run` would change, writing nothing. It takes the same directory, package filter, progress, logger and `alwaysSkipForksAndWorktrees`, and returns an `UpdateResult` whose changes have not been written. Each change's `Published` is when the version it moves to was published, as its source says, and its `MinPublishAge` the [minimum publish age](#minimum-package-publication-age) nuget.config held that version to: the `minPublishAgeHours` of the source it was found in, zero where the package is exempt via `minPublishAgeExceptions`, and null where nuget.config sets neither. So a caller can hold back a version that hasn't reached a minimum publish age of its own where nuget.config sets none.
  * Where nuget.config's minimum publish age holds back a version newer than `Run` would move to, from every source that has it, `Preview` offers that version instead, so a person can pick it knowingly. Its `MinPublishAge` is the `minPublishAgeHours` of the first source that has it, which its `Published` hasn't reached, or is unknown. A caller holds it back by starting it unpicked. One older that has reached it, which `Run` would move to, is not offered as well.
  * `PackageUpdater.Apply` makes the changes passed to it, as `Preview` returned them, each to the version `Preview` found, even where a newer one has been published since, and even where a source's minimum publish age holds it back, as it was picked. A package or tool is changed only where one of them is of the same kind, in the same file, from the version it is at now, so one changed by hand since the preview is left as it is. The rest are left alone, though still checked for vulnerabilities. With `build`, each solution whose packages changed is built.
 
