@@ -160,7 +160,7 @@ public class PackageUpdaterTests
     }
 
     [Test]
-    public async Task AlwaysSkipForks_SkipsTargetedFork()
+    public async Task AlwaysSkipForksAndWorktrees_SkipsTargetedFork()
     {
         using var directory = new TempDirectory();
         var git = Path.Combine(directory, ".git");
@@ -184,7 +184,35 @@ public class PackageUpdaterTests
         var targeted = await PackageUpdater.Run(directory, null, false, null, null);
         await Assert.That(targeted.Problems.Count).IsEqualTo(2);
 
-        var result = await PackageUpdater.Run(directory, null, false, null, null, alwaysSkipForks: true);
+        var result = await PackageUpdater.Run(directory, null, false, null, null, alwaysSkipForksAndWorktrees: true);
+        await Assert.That(result.Changes).IsEmpty();
+        await Assert.That(result.Problems).IsEmpty();
+    }
+
+    [Test]
+    public async Task AlwaysSkipForksAndWorktrees_SkipsTargetedWorktree()
+    {
+        using var directory = new TempDirectory();
+        var repo = Path.Combine(directory, "repo");
+        var worktreeGitDir = Path.Combine(repo, ".git", "worktrees", "feature");
+        Directory.CreateDirectory(worktreeGitDir);
+        var worktree = Path.Combine(directory, "repo-feature");
+        Directory.CreateDirectory(worktree);
+        await File.WriteAllTextAsync(
+            Path.Combine(worktree, ".git"),
+            $"gitdir: {worktreeGitDir.Replace('\\', '/')}\n");
+        await File.WriteAllTextAsync(Path.Combine(worktree, "Sample.slnx"), "<Solution />");
+        // No Directory.Packages.props, so a solution that was not skipped would be a NotCentralPackages problem
+        var config = Path.Combine(worktree, ".config");
+        Directory.CreateDirectory(config);
+        await File.WriteAllTextAsync(
+            Path.Combine(config, "dotnet-tools.json"),
+            "not json");
+
+        var targeted = await PackageUpdater.Run(worktree, null, false, null, null);
+        await Assert.That(targeted.Problems.Count).IsEqualTo(2);
+
+        var result = await PackageUpdater.Run(worktree, null, false, null, null, alwaysSkipForksAndWorktrees: true);
         await Assert.That(result.Changes).IsEmpty();
         await Assert.That(result.Problems).IsEmpty();
     }

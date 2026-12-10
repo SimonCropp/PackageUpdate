@@ -6,7 +6,12 @@ static class WorktreeDetector
 {
     static ConcurrentDictionary<string, bool> cache = new(StringComparer.OrdinalIgnoreCase);
 
-    public static bool ShouldSkip(string targetDirectory, string path)
+    public static bool ShouldSkip(string targetDirectory, string path) =>
+        ShouldSkip(targetDirectory, path, false);
+
+    // With alwaysSkip, a worktree is skipped even when explicitly targeted, as for one of several
+    // directories updated together, where none of them is targeted on its own
+    public static bool ShouldSkip(string targetDirectory, string path, bool alwaysSkip)
     {
         var directory = Path.GetDirectoryName(path)!;
         var gitRoot = FileSystem.FindGitRoot(directory);
@@ -18,6 +23,11 @@ static class WorktreeDetector
         if (!cache.GetOrAdd(gitRoot, IsWorktree))
         {
             return false;
+        }
+
+        if (alwaysSkip)
+        {
+            return true;
         }
 
         return !FileSystem.IsTargeted(targetDirectory, gitRoot);
