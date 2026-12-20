@@ -189,6 +189,49 @@ public class PackageUpdaterTests
         await Assert.That(result.Problems).IsEmpty();
     }
 
+    // A submodule's own remotes are those of the project it was taken from, but checked out in a
+    // fork it is part of the fork
+    [Test]
+    public async Task AlwaysSkipForksAndWorktrees_SkipsSubmoduleOfTargetedFork()
+    {
+        using var directory = new TempDirectory();
+        var git = Path.Combine(directory, ".git");
+        Directory.CreateDirectory(git);
+        await File.WriteAllTextAsync(
+            Path.Combine(git, "config"),
+            """
+            [remote "origin"]
+                url = https://github.com/myuser/repo.git
+            [remote "upstream"]
+                url = https://github.com/original/repo.git
+            """);
+        var submoduleGitDir = Path.Combine(git, "modules", "lib");
+        Directory.CreateDirectory(submoduleGitDir);
+        await File.WriteAllTextAsync(
+            Path.Combine(submoduleGitDir, "config"),
+            """
+            [remote "origin"]
+                url = https://github.com/original/lib.git
+            """);
+        var submodule = Path.Combine(directory, "lib");
+        Directory.CreateDirectory(submodule);
+        await File.WriteAllTextAsync(Path.Combine(submodule, ".git"), "gitdir: ../.git/modules/lib\n");
+        await File.WriteAllTextAsync(Path.Combine(submodule, "Sample.slnx"), "<Solution />");
+        // No Directory.Packages.props, so a solution that was not skipped would be a NotCentralPackages problem
+        var config = Path.Combine(submodule, ".config");
+        Directory.CreateDirectory(config);
+        await File.WriteAllTextAsync(
+            Path.Combine(config, "dotnet-tools.json"),
+            "not json");
+
+        var targeted = await PackageUpdater.Run(directory, null, false, null, null);
+        await Assert.That(targeted.Problems.Count).IsEqualTo(2);
+
+        var result = await PackageUpdater.Run(directory, null, false, null, null, alwaysSkipForksAndWorktrees: true);
+        await Assert.That(result.Changes).IsEmpty();
+        await Assert.That(result.Problems).IsEmpty();
+    }
+
     [Test]
     public async Task AlwaysSkipForksAndWorktrees_SkipsTargetedWorktree()
     {

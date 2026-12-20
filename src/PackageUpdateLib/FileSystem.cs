@@ -53,6 +53,33 @@
         return null;
     }
 
+    // The git directory of a checkout whose .git is a file, as a submodule's and a linked
+    // worktree's is: the directory the file's `gitdir:` line names. Null where .git is not a file
+    public static string? LinkedGitDirectory(string gitRoot)
+    {
+        var gitFile = Path.Combine(gitRoot, ".git");
+        if (!File.Exists(gitFile))
+        {
+            return null;
+        }
+
+        foreach (var line in File.ReadLines(gitFile))
+        {
+            if (line.StartsWith("gitdir:", StringComparison.Ordinal))
+            {
+                var gitDir = line["gitdir:".Length..].Trim();
+                return Path.TrimEndingDirectorySeparator(Path.GetFullPath(gitDir, gitRoot));
+            }
+        }
+
+        return null;
+    }
+
+    // A linked worktree's git directory is <repo>/.git/worktrees/<name>. A submodule's is under
+    // the .git/modules of the repository holding it instead
+    public static bool IsWorktreeGitDirectory(string gitDirectory) =>
+        string.Equals(Path.GetFileName(Path.GetDirectoryName(gitDirectory)), "worktrees", StringComparison.Ordinal);
+
     // Whether the target is the git root or inside it, so the repo was targeted directly
     // rather than found by scanning a directory above it
     public static bool IsTargeted(string targetDirectory, string gitRoot) =>

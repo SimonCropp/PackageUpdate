@@ -37,24 +37,12 @@ static class WorktreeDetector
     // .git is also a file, but points into .git/modules instead, so is not a worktree
     static bool IsWorktree(string gitRoot)
     {
-        var gitFile = Path.Combine(gitRoot, ".git");
-        if (!File.Exists(gitFile))
+        var gitDir = FileSystem.LinkedGitDirectory(gitRoot);
+        if (gitDir == null)
         {
             return false;
         }
 
-        foreach (var line in File.ReadLines(gitFile))
-        {
-            if (!line.StartsWith("gitdir:", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            var gitDir = Path.TrimEndingDirectorySeparator(line["gitdir:".Length..].Trim());
-            var parent = Path.GetFileName(Path.GetDirectoryName(gitDir));
-            return string.Equals(parent, "worktrees", StringComparison.Ordinal);
-        }
-
-        return false;
+        return FileSystem.IsWorktreeGitDirectory(gitDir);
     }
 }
