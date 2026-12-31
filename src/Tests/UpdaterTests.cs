@@ -1,9 +1,34 @@
 public class UpdaterTests
 {
+    // A local feed of fixed versions, rather than nuget.org, so that a new release of either package
+    // does not change the snapshot.
     [Test]
     public async Task UpdateAllPackages()
     {
-        var content =
+        using var directory = new TempDirectory();
+        var feed = Path.Combine(directory, "feed");
+        Directory.CreateDirectory(feed);
+        LocalFeed.WritePackage(feed, "Newtonsoft.Json", "12.0.1");
+        LocalFeed.WritePackage(feed, "Newtonsoft.Json", "12.0.3");
+        LocalFeed.WritePackage(feed, "Newtonsoft.Json", "13.0.4");
+        LocalFeed.WritePackage(feed, "NUnit", "3.13.0");
+        LocalFeed.WritePackage(feed, "NUnit", "4.6.1");
+        LocalFeed.WritePackage(feed, "NUnit", "5.0.0");
+
+        await File.WriteAllTextAsync(
+            Path.Combine(directory, "nuget.config"),
+            $"""
+             <?xml version="1.0" encoding="utf-8"?>
+             <configuration>
+               <packageSources>
+                 <clear />
+                 <add key="local" value="{feed}" />
+               </packageSources>
+             </configuration>
+             """);
+        var props = Path.Combine(directory, "Directory.Packages.props");
+        await File.WriteAllTextAsync(
+            props,
             """
             <Project>
               <PropertyGroup>
@@ -14,17 +39,15 @@ public class UpdaterTests
                 <PackageVersion Include="NUnit" Version="3.13.0" />
               </ItemGroup>
             </Project>
-            """;
+            """);
         using var cache = new SourceCacheContext
         {
             RefreshMemoryCache = true
         };
 
-        using var tempFile = await TempFile.CreateText(content);
+        await Updater.Update(cache, props, null);
 
-        await Updater.Update(cache, tempFile.Path, null);
-
-        var result = await File.ReadAllTextAsync(tempFile.Path);
+        var result = await File.ReadAllTextAsync(props);
         await Verify(result);
     }
 
